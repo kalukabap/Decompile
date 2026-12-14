@@ -7,7 +7,10 @@ import java.nio.ByteOrder
 /** Version-pinned Rust wire format shared by visible rows and streaming exports. */
 internal class NativeDecodeBatch(val capacity: Int) {
     val input: ByteBuffer = ByteBuffer.allocateDirect(capacity * 4)
-    val output: ByteBuffer = ByteBuffer.allocateDirect(capacity * 512).order(ByteOrder.LITTLE_ENDIAN)
+    private val nativeOutput: ByteBuffer = ByteBuffer.allocateDirect(capacity * 512).order(ByteOrder.LITTLE_ENDIAN)
+    // Transfer each packed batch once. Per-row formatting then uses JVM array copies,
+    // avoiding repeated direct-buffer reads across hundreds of thousands of rows.
+    val output: ByteBuffer = ByteBuffer.allocate(capacity * 512).order(ByteOrder.LITTLE_ENDIAN)
     var count = 0
         private set
 
@@ -15,8 +18,13 @@ internal class NativeDecodeBatch(val capacity: Int) {
         require(length > 0 && length % 4 == 0 && length <= capacity * 4)
         input.clear()
         input.put(bytes, offset, length)
-        count = NativeCore.decodeBatch(input, length, address, littleEndian, output)
+        nativeOutput.clear()
+        count = NativeCore.decodeBatch(input, length, address, littleEndian, nativeOutput)
         check(count == length / 4) { "Native decoder rejected the batch" }
+        val last = (count - 1) * 32
+        val used = nativeOutput.getInt(last + 16) + nativeOutput.getInt(last + 20)
+        check(used >= count * 32 && used <= nativeOutput.capacity()) { "Invalid native decoder packet" }
+        nativeOutput.get(output.array(), 0, used)
     }
 
     fun word(index: Int): Int = output.getInt(index * 32)
