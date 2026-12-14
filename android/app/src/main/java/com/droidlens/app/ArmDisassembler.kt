@@ -1,8 +1,8 @@
 package com.droidlens.app
 
 /**
- * Pure-Kotlin AArch64 (64-bit ARM64 / ARMv8.5-A) disassembler.
- * Follows the ARMv8-A A64 encoding tables (ALU, bitfields, MoveWidePreferred aliases,
+ * AArch64 disassembly entrypoints using cached native batches when a compatible core is loaded.
+ * The managed ARMv8.5-A fallback follows the A64 encoding tables (ALU, bitfields, MoveWidePreferred aliases,
  * LSE atomics, PAC/BTI, barriers, system registers, PRFM, scalar FP, and NEON SIMD).
  */
 object ArmDisassembler {

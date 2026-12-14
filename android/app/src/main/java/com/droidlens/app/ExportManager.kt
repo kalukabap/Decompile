@@ -71,7 +71,7 @@ object ExportManager {
     /**
      * Unsynchronized, zero-allocation direct-byte buffered ASCII/UTF-8 writer (256 KB buffer).
      * Eliminates BufferedWriter synchronization locks and OutputStreamWriter char->byte transcoding
-     * overhead so 18.6M+ instructions (~900 MB .lst) stream at raw flash I/O speed with near-zero GC.
+     * overhead while keeping large listings bounded in memory.
      */
     internal class FastAsciiWriter(
         private val os: OutputStream,
@@ -393,14 +393,14 @@ object ExportManager {
     private val BTI_JC = "jc".toByteArray(Charsets.US_ASCII)
 
     /**
-     * Ultra-fast zero-allocation streaming `.lst` exporter (v1.4.2).
+     * Streaming `.lst` exporter with bounded reusable buffers for both decoding backends.
      *
      * Features:
-     * - 256 KB sequential `BinaryBuffer.readChunk` reads + 256 KB direct-byte `FastAsciiWriter`
+     * - Sequential chunk reads + 256 KB direct-byte `FastAsciiWriter`
      * - HexLens/IDA-parity format: `<section>:<ADDR8>  <WORD_BE>  <mnem> <operands> ; <comment>`
      * - O(1) sorted function cursor + primitive `LongArray(32)` ADRP state (zero HashMap boxing!)
-     * - Zero-allocation fast-path ARM64 decoder covering ~96% of instructions, falling back
-     *   seamlessly to `ArmDisassembler.decodeSingle` for NEON/FP/Crypto/LSE/SVE
+     * - Native build: shared spec-generated decoder in 4,096-instruction batches with reusable assembly-text packets
+     * - Missing/incompatible core: managed fast path with `ArmDisassembler` fallback
      * - Live progress & instant cancellation callback: `(doneInsns, totalInsns, bytesWritten) -> continueBoolean`
      */
     fun writeFullLstFast(
@@ -649,7 +649,7 @@ object ExportManager {
                 fileOff += actualInsns shl 2
                 remainingInsns -= actualInsns
 
-                // Report progress once per 65,536-instruction chunk (~3-4 MB written) & check Cancel
+                // Check progress/cancellation per bounded batch (4,096 native or 65,536 managed instructions).
                 if (onProgress != null && !onProgress(lineCount, totalInsns, w.totalBytesWritten)) {
                     w.flush()
                     return@withReadLease ExportResult(lineCount, w.totalBytesWritten, cancelled = true)

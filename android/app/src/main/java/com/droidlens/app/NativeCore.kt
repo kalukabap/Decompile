@@ -2,7 +2,7 @@ package com.droidlens.app
 
 import java.nio.ByteBuffer
 
-/** Optional acceleration; source-only builds and JVM tests keep the Kotlin backend. */
+/** Optional native backend; missing or incompatible libraries use the managed fallback. */
 internal object NativeCore {
     val available: Boolean = try {
         System.loadLibrary("droidlens_core")
