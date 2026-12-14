@@ -50,6 +50,7 @@ Last updated: 2026-12-14
 | `/src/utils/elfPeek.ts`, `/src/utils/elfPeek.test.ts` | Browser ELF quick-peek parser & `node:test` suite | — | `ElfQuickPeek.tsx` |
 | `/src/App.tsx`, `/src/components/*` | Web companion & APK download portal UI | `elfPeek.ts` | `/index.html` |
 | `/scrap.md` | 204 KiB (208,255 bytes) ARM64 disassembly, ELF64, decompilation, IL2CPP, neural/LLM training & mobile scaling research corpus (48 downsides & fixes) | — | Future DroidLens upgrades |
+| `/AI_AGENT_HANDOFF.md` | Complete AI agent handoff blueprint: verified v1.4.2 baseline, honest `scrap.md` implemented-vs-missing audit, GitHub Actions `cargo-ndk`/NDK 16 KB cross-compilation workflow, JNI DirectByteBuffer pattern & 15 prioritized future upgrades | `/Brain.md`, `/scrap.md` | External AI agents & CI |
 
 ## Ripple rules
 
@@ -63,6 +64,14 @@ Last updated: 2026-12-14
 - v1.2.0 focuses strictly on 64-bit ARM64 (`ELF64` / `AArch64`); opening 32-bit ELF binaries shows a clear unsupported-architecture message.
 
 ## Change log
+
+2026-12-14: Created AI_AGENT_HANDOFF.md for external AI agents & GitHub Actions native cross-compilation
+· Files: /AI_AGENT_HANDOFF.md, /Brain.md
+· Changed: Authored `/AI_AGENT_HANDOFF.md` documenting the verified v1.4.2 26-file Kotlin inventory (`16,392` lines), full implemented/partial/missing audit against `/scrap.md`, copy-pasteable GitHub Actions `cargo-ndk` + Android NDK 16 KB cross-compilation workflow, `Cargo.toml` (`exarmo-aarch64`, `memmap2`, `gimli`, `roaring`), zero-copy JNI `DirectByteBuffer` architecture, CMake C/C++ cross-compile flags, 15 prioritized upgrades, and non-negotiable test/regression invariants.
+· Impacts: Documentation only; no Android or web runtime code altered.
+· Breaks / risks: None; GitHub Actions workflow has not been executed inside a live GitHub repo yet (marked as ready-to-use CI template).
+· Improves: Allows any incoming AI coding agent to immediately cross-compile native Rust/C++ `.so` cores in CI and implement every missing `scrap.md` feature without guesswork.
+· Checked by: Verified file line counts via `wc -l`, build config versions from `/android/build.gradle.kts`, `/android/gradle.properties`, `/android/app/build.gradle.kts`, and `/android/app/src/main/AndroidManifest.xml`.
 
 2026-12-14: Built DroidLens v1.4.2 — 163.6 MB/s zero-alloc .lst export, live bottom % progress bar, MOV/STNP fix, SQLite WAL, RTTI vtables, 12B PIE trampolines & SPP diffing
 · Files: /android/app/build.gradle.kts, /android/app/src/main/java/com/droidlens/app/{ArmDisassembler,ElfParser,ExportManager,BinaryBuffer,ProjectDatabase,ProjectStore,DiffAnalyzer,Arm64Patcher,Il2CppParser,BinaryAnalytics,WorkspaceActivity,MainActivity}.kt, /android/app/src/test/java/com/droidlens/app/CoreEngineTest.kt, /public/downloads/droidlens-debug.apk, /src/components/{ApkReleaseCard,FeatureExplorer}.tsx, /Brain.md
