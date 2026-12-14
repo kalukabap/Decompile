@@ -24,7 +24,7 @@ pub fn open(path: &Path, offset: u64, length: usize) -> io::Result<i64> {
     }
     // Source binaries/APKs are treated as immutable. Patches remain a JVM overlay.
     // memmap2 handles unaligned offsets using the actual OS page size, including 16 KB.
-    let mapped = unsafe { MmapOptions::new().offset(offset).len(length).map(&file)? };
+    let mapped = unsafe { MmapOptions::new().offset(offset).len(length).map_copy_read_only(&file)? };
     // Interactive readers jump between functions; advice failure is only a hint failure.
     let _ = mapped.advise(Advice::Random);
     let handle = {

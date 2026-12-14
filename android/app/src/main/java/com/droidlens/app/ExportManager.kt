@@ -435,17 +435,17 @@ object ExportManager {
         val labelCache = HashMap<Long, String>(minOf(funcCount, 131_072))
         fun resolveTargetName(t: Long): String? {
             if (hasRenames) {
-                renames[t]?.let { return@withReadLease it }
+                renames[t]?.let { return it }
             }
-            labelCache[t]?.let { return@withReadLease it }
-            val fn = funcByAddr[t] ?: return@withReadLease null
+            labelCache[t]?.let { return it }
+            val fn = funcByAddr[t] ?: return null
             val name = if (demangle && fn.rawName.startsWith("_")) {
                 CppDemangler.demangleShort(fn.rawName, 56)
             } else {
                 fn.rawName
             }
             if (labelCache.size < 262_144) labelCache[t] = name
-            return@withReadLease name
+            return name
         }
 
         val adrpPage = LongArray(32)
