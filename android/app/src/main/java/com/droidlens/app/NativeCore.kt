@@ -24,4 +24,6 @@ internal object NativeCore {
     external fun openMmap(path: String, offset: Long, length: Long): Long
     external fun mappedBuffer(handle: Long): ByteBuffer
     external fun closeMmap(handle: Long): Boolean
+
+    external fun decodeBatch(input: ByteBuffer, length: Int, address: Long, littleEndian: Boolean, output: ByteBuffer): Int
 }

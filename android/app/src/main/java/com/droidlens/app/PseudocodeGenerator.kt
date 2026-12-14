@@ -260,7 +260,7 @@ object PseudocodeGenerator {
                     val immVal = parseHexOrDec(rhs)
                     if (immVal != null) {
                         val shift = if (parts.size >= 3 && parts[2].contains("#")) {
-                            parts[2].substringAfter("#").trim().toIntOrNull() ?: 0
+                            parseHexOrDec(parts[2].substringAfter("#").trim())?.toInt() ?: 0
                         } else 0
                         constTracker[rd] = immVal shl shift
                     } else {
@@ -274,7 +274,7 @@ object PseudocodeGenerator {
                 if (parts.size >= 3) {
                     val rd = parts[0]
                     val immStr = parts[1].removePrefix("#")
-                    val shift = parts[2].substringAfter("#").trim().toIntOrNull() ?: 0
+                    val shift = parseHexOrDec(parts[2].substringAfter("#").trim())?.toInt() ?: 0
                     val immVal = parseHexOrDec(immStr)
                     val prev = constTracker[rd]
                     val foldedComment = if (prev != null && immVal != null) {

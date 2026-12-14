@@ -180,8 +180,8 @@ object ControlFlowAnalyzer {
                     }
                 }
                 "add" -> {
-                    if (ins.operands.contains("#2")) shift = 2
-                    else if (ins.operands.contains("#1")) shift = 1
+                    if (ins.operands.contains("lsl #2") || ins.operands.contains("lsl #0x2")) shift = 2
+                    else if (ins.operands.contains("lsl #1") || ins.operands.contains("lsl #0x1")) shift = 1
                     if (ins.operands.contains("#0x")) {
                         val parts = ins.operands.split(",")
                         if (parts.size >= 3) {

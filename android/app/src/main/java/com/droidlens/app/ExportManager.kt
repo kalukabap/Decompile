@@ -101,6 +101,18 @@ object ExportManager {
             buf[pos++] = b.toByte()
         }
 
+        fun writeBuffer(source: java.nio.ByteBuffer, start: Int, length: Int) {
+            source.position(start)
+            var remaining = length
+            while (remaining > 0) {
+                if (pos == buf.size) flushBuffer()
+                val take = minOf(remaining, buf.size - pos)
+                source.get(buf, pos, take)
+                pos += take
+                remaining -= take
+            }
+        }
+
         fun writeBytes(src: ByteArray) {
             val len = src.size
             if (len == 0) return
@@ -453,6 +465,9 @@ object ExportManager {
         val fallbackAdrpMap = HashMap<Int, Long>(16)
         val fallbackWordBytes = ByteArray(4)
         val chunk = ByteArray(262_144) // 65,536 instructions per sequential chunk read
+        val nativeBatch = if (NativeCore.available && bin.arch == Arch.ARM64) NativeDecodeBatch(4096) else null
+        val nativeContext = NativeAnnotations(NativeArrayPages(adrpPage, adrpValid), stringsByAddr)
+        val nativeResolveTarget = ::resolveTargetName
 
         fun clearAllAdrp() {
             for (r in 0 until 32) adrpValid[r] = false
@@ -482,11 +497,12 @@ object ExportManager {
             var addr = region.vaddr
 
             while (remainingInsns > 0) {
-                val batchInsns = minOf(remainingInsns, chunk.size ushr 2)
+                val batchInsns = minOf(remainingInsns, nativeBatch?.capacity ?: (chunk.size ushr 2))
                 val bytesToRead = batchInsns shl 2
                 val read = bin.buffer.readChunk(fileOff, chunk, bytesToRead)
                 val actualInsns = read ushr 2
                 if (actualInsns <= 0) break
+                nativeBatch?.load(chunk, 0, actualInsns * 4, addr, littleEndian)
 
                 var cOff = 0
                 for (i in 0 until actualInsns) {
@@ -542,6 +558,15 @@ object ExportManager {
                     w.writeBytes(TWO_SPACES)
 
                     val userCmt = if (hasComments) comments[addr] else null
+
+                    if (nativeBatch != null) {
+                        writeNativeInstruction(w, nativeBatch, i, word, nativeContext, nativeResolveTarget, userCmt)
+                        w.writeByte('\n'.code)
+                        lineCount++
+                        cOff += 4
+                        addr += 4
+                        continue
+                    }
 
                     val handled = if (bin.arch == Arch.ARM64) {
                         writeFastArm64Instruction(
@@ -642,6 +667,44 @@ object ExportManager {
      * Returns `true` if the instruction was completely written (mnemonic + operands + comments);
      * returns `false` to fall back to `ArmDisassembler.decodeSingle` for uncommon SIMD/FP/Crypto/Atomics.
      */
+    private fun writeNativeInstruction(
+        w: FastAsciiWriter, batch: NativeDecodeBatch, index: Int, word: Int,
+        context: NativeAnnotations, resolve: (Long) -> String?, userComment: String?
+    ) {
+        context.apply(word, batch, index)
+        val mnemonicLength = batch.mnemonicLength(index)
+        w.writeBuffer(batch.output, batch.textStart(index), mnemonicLength)
+        w.writeSpaces(maxOf(1, 8 - mnemonicLength))
+        val start = batch.operandStart(index)
+        val length = batch.operandLength(index)
+        val flags = batch.flags(index)
+        val label = if (flags and (NativeDecodeBatch.CALL or NativeDecodeBatch.BRANCH) != 0 && context.hasTarget) resolve(context.target) else null
+        if (label == null) {
+            w.writeBuffer(batch.output, start, length)
+        } else {
+            var comma = -1
+            for (at in start until start + length) if (batch.output.get(at) == ','.code.toByte()) comma = at
+            if (comma >= 0) {
+                w.writeBuffer(batch.output, start, comma - start + 1)
+                w.writeByte(' '.code)
+            }
+            w.writeUtf8(label)
+        }
+        val string = context.stringHit
+        if (string != null) {
+            writeStringComment(w, string.value, userComment)
+        } else if (context.addressComment) {
+            w.writeBytes(SEMI_PREFIX)
+            if (context.indirectComment) w.writeByte('['.code)
+            w.writeAscii("off_")
+            w.writeHexUpper(context.target)
+            if (context.indirectComment) w.writeByte(']'.code)
+            if (!userComment.isNullOrEmpty()) { w.writeAscii(" | "); w.writeUtf8(userComment) }
+        } else {
+            writeOptionalUserCmt(w, userComment)
+        }
+    }
+
     private fun writeFastArm64Instruction(
         w: FastAsciiWriter,
         insn: Int,

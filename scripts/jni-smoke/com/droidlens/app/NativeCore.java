@@ -12,6 +12,7 @@ public final class NativeCore {
     private native long openMmap(String path, long offset, long length) throws IOException;
     private native ByteBuffer mappedBuffer(long handle);
     private native boolean closeMmap(long handle);
+    private native int decodeBatch(ByteBuffer input, int length, long address, boolean littleEndian, ByteBuffer output);
 
     public static void main(String[] args) throws Exception {
         System.loadLibrary("droidlens_core");
@@ -30,6 +31,17 @@ public final class NativeCore {
         require(core.scanChunk(input, 8, new int[]{0}, new int[]{}, output) == -1, "Mask length guard");
         require(core.scanChunk(input, 8, new int[]{0}, new int[]{255}, new int[0]) == 0, "Empty output");
         System.out.println("7 JNI smoke checks passed");
+        ByteBuffer code = ByteBuffer.allocateDirect(8).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        code.putInt(0, 0xd503201f);
+        code.putInt(4, 0x97ffffff);
+        ByteBuffer decoded = ByteBuffer.allocateDirect(2048).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        require(core.decodeBatch(code, 8, 0x1000, true, decoded) == 2, "Batched decoder count");
+        require(decoded.getInt(0) == 0xd503201f && decoded.getLong(32 + 8) == 0x1000, "Decoder raw word and relative branch");
+        require(core.decodeBatch(code, 7, 0, true, decoded) == -1, "Decoder length guard");
+        require(core.decodeBatch(code, 8, 0, true, decoded.asReadOnlyBuffer()) == -1, "Decoder read-only output guard");
+        require(core.decodeBatch(code, 8, 0, true, code.duplicate()) == -1, "Decoder alias guard");
+        require(core.decodeBatch(code, 8, 0, true, ByteBuffer.allocateDirect(32)) == -1, "Decoder capacity guard");
+        System.out.println("JNI batch decoder metadata, bounds and alias checks passed");
         Path file = Files.createTempFile("droidlens-jni-mmap-", ".bin");
         try {
             byte[] source = new byte[20000];

@@ -44,7 +44,7 @@ object ArmDisassembler {
     private fun hexImmUnsigned(v: Long): String = "0x${java.lang.Long.toHexString(v)}"
 
     fun readU32(bytes: ByteArray, offset: Int, littleEndian: Boolean): Int {
-        if (offset < 0 || offset + 4 > bytes.size) return 0
+        if (offset < 0 || offset > bytes.size - 4) return 0
         return if (littleEndian) {
             (bytes[offset].toInt() and 0xFF) or
                 ((bytes[offset + 1].toInt() and 0xFF) shl 8) or
@@ -91,12 +91,13 @@ object ArmDisassembler {
         stringsByAddr: Map<Long, ElfString>
     ): Instruction {
         val raw = readU32(bytes, fileOffset, littleEndian)
-        val insnBytes = if (fileOffset >= 0 && fileOffset + 4 <= bytes.size) {
+        val insnBytes = if (fileOffset >= 0 && fileOffset <= bytes.size - 4) {
             bytes.copyOfRange(fileOffset, fileOffset + 4)
         } else {
             ByteArray(4)
         }
         return if (arch == Arch.ARM64) {
+            if (NativeCore.available) return NativeDecoder.instruction(bytes, fileOffset, addr, raw, insnBytes, littleEndian, adrpPages, stringsByAddr)
             decodeArm64(raw, addr, fileOffset.toLong(), insnBytes, adrpPages, stringsByAddr)
         } else {
             Instruction(
@@ -121,6 +122,7 @@ object ArmDisassembler {
         val raw = buffer.getU32(fileOffset, littleEndian)
         val insnBytes = buffer.copyBytes(fileOffset, 4)
         return if (arch == Arch.ARM64) {
+            if (NativeCore.available) return NativeDecoder.instruction(buffer, fileOffset, addr, raw, insnBytes, littleEndian, adrpPages, stringsByAddr)
             decodeArm64(raw, addr, fileOffset.toLong(), insnBytes, adrpPages, stringsByAddr)
         } else {
             Instruction(

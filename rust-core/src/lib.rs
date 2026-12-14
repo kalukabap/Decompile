@@ -1,4 +1,33 @@
 mod mapping;
+mod decoder;
+
+/// Bounded batch decode; no JVM objects or strings are allocated per instruction.
+#[no_mangle]
+pub extern "system" fn Java_com_droidlens_app_NativeCore_decodeBatch(
+    mut env: JNIEnv, _this: JObject, input: JByteBuffer, length: jint,
+    address: jlong, little: jboolean, output: JByteBuffer,
+) -> jint {
+    let result = (|| -> jni::errors::Result<jint> {
+        let input_capacity = env.get_direct_buffer_capacity(&input)?;
+        let output_capacity = env.get_direct_buffer_capacity(&output)?;
+        if length <= 0 || length as usize > input_capacity || length as usize > decoder::MAX_BATCH * 4 {
+            return Ok(-1);
+        }
+        if env.call_method(&output, "isReadOnly", "()Z", &[])?.z()? { return Ok(-1); }
+        let source = env.get_direct_buffer_address(&input)?;
+        let destination = env.get_direct_buffer_address(&output)?;
+        let source_start = source as usize;
+        let destination_start = destination as usize;
+        let Some(source_end) = source_start.checked_add(length as usize) else { return Ok(-1); };
+        let Some(destination_end) = destination_start.checked_add(output_capacity) else { return Ok(-1); };
+        // Avoid aliased Rust shared/mutable slices, even for duplicate or sliced buffers.
+        if source_start < destination_end && destination_start < source_end { return Ok(-1); }
+        let bytes = unsafe { std::slice::from_raw_parts(source, length as usize) };
+        let packet = unsafe { std::slice::from_raw_parts_mut(destination, output_capacity) };
+        Ok(decoder::decode(bytes, address as u64, little != 0, packet).map(|n| n as jint).unwrap_or(-1))
+    })();
+    result.unwrap_or(-1)
+}
 
 use jni::objects::{JByteBuffer, JIntArray, JObject, JString};
 use jni::sys::{jboolean, jint, jlong, jobject};

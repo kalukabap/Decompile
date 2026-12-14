@@ -69,6 +69,12 @@ Last updated: 2026-12-14
 
 ## Change log
 
+2026-12-14: Unified native ARM64 decoder implementation in progress
+· Files: /rust-core/{Cargo.toml,src/lib.rs,src/decoder.rs}, /android/app/src/main/java/com/droidlens/app/{NativeCore,NativeDecoder,ArmDisassembler,ExportManager,ControlFlowAnalyzer,PseudocodeGenerator}.kt, /android/app/src/main/assets/third_party/exarmo/*, /Brain.md
+· Changed: Pinned exarmo-aarch64 0.2.2 (Arm September 2026 generated specification, Apache-2.0). Shared little-endian bounded JNI packets carry decoded text, branch facts, targets and conservative annotation invalidation masks. UI uses a weak-source 256-instruction per-thread cache with raw-word validation, avoiding stale patched/changed words. Export batches 4096 instructions and copies native text directly into the streaming writer without JVM String/Instruction allocation per row. Function labels, ADRP/string/off_ annotations and the library-free Kotlin fallback remain. Native FP/LR spellings are normalized to x29/x30; downstream shift parsing accepts hex immediates.
+· Breaks / risks: Validation pending. Annotation invalidation is conservative, not a full register-effect/SSA engine. Native decoder coverage follows the pinned upstream specification; no physical-device speed claim. Legacy Kotlin decode tables remain solely as the library-free fallback.
+· Checked by: Pending Rust/JNI/Kotlin/Android CI regression checks and decoder parity tests.
+
 2026-12-14: Native mmap lifecycle implemented and CI verified
 · Files: /rust-core/{Cargo.toml,src/lib.rs,src/mapping.rs}, /android/app/src/main/java/com/droidlens/app/{NativeCore,BinaryBuffer,BinaryAnalytics,ExportManager,ProjectStore,WorkspaceActivity,ScriptActivity}.kt, /android/app/src/test/java/com/droidlens/app/BinaryBufferLifecycleTest.kt, /scripts/jni-smoke/com/droidlens/app/NativeCore.java, /android/app/build.gradle.kts, /.github/workflows/build-droidlens-native.yml, /Brain.md
 · Changed: Added PROT_READ/MAP_PRIVATE memmap2 mappings with runtime-page-size-aware unaligned slices, MADV_RANDOM, immediate descriptor closing, opaque non-reused handle IDs and Arc-backed native ownership. BinaryBuffer now opens native mappings when available, guards direct-buffer access against unmap, and provides reference-counted read leases for active tasks. Unpatched AOB search can scan mapped slices without copying file bytes; patched buffers retain the existing chunked overlay path. Slice bounds checks reject overflow.
