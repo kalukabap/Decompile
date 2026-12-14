@@ -54,7 +54,7 @@ fn scan(data: &[u8], values: &[u8], masks: &[u8], limit: usize) -> Vec<i32> {
 /// One JNI call per chunk, never per byte or instruction. No direct buffer escapes.
 #[no_mangle]
 pub extern "system" fn Java_com_droidlens_app_NativeCore_scanChunk(
-    mut env: JNIEnv,
+    env: JNIEnv,
     _this: JObject,
     input: JByteBuffer,
     length: jint,
@@ -82,13 +82,8 @@ pub extern "system" fn Java_com_droidlens_app_NativeCore_scanChunk(
         env.set_int_array_region(&output, 0, &hits)?;
         Ok(hits.len() as jint)
     })();
-    match result {
-        Ok(count) => count,
-        Err(_) => {
-            // Preserve pending JVM exceptions; Kotlin must not silently hide them.
-            -1
-        }
-    }
+    // Preserve pending JVM exceptions; Kotlin must not silently hide them.
+    result.unwrap_or(-1)
 }
 
 #[cfg(test)]
