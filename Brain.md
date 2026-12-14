@@ -65,6 +65,13 @@ Last updated: 2026-12-14
 
 ## Change log
 
+2026-12-14: Start native ARM64 implementation (not yet published)
+· Files: /rust-core/*, /.github/workflows/build-droidlens-native.yml, /scripts/verify_native.py, /android/build.gradle.kts, /android/app/build.gradle.kts, /android/app/src/main/java/com/droidlens/app/{NativeCore,BinaryAnalytics}.kt, /.gitignore, /Brain.md
+· Changed: Added a Rust JNI core and two-anchor ARM64 NEON byte/nibble-wildcard scanner with portable fallback and boundary/randomized tests. AOB search batches existing patch-aware chunks through one reusable DirectByteBuffer, retains cancellation between chunks, and uses Kotlin when the library is absent. Added ARM64-only packaging and CI host/ARM64 tests, NDK cross-compilation, ELF alignment checks, Android tests, APK signature/ZIP alignment checks and artifact upload. Upgraded AGP to 8.5.2 for 16 KB uncompressed native packaging.
+· Impacts: First native acceleration path; existing APK and release metadata remain v1.4.2 until a new APK is built and verified.
+· Breaks / risks: No performance claim yet. Native mmap lifecycle, spec-generated decoder, CSR index and other roadmap engines remain unfinished. Native code must pass compilation and ARM64 execution checks before publishing.
+· Checked by: `git diff --check` and five synthetic ELF alignment/architecture/truncation cases pass. Added Kotlin chunk-boundary, live-patch, max-hit and cancellation regression test. Local compiler installation was stopped after the package mirror stalled; Rust/Android compilation is delegated to GitHub Actions. No new APK published.
+
 2026-12-14: Created AI_AGENT_HANDOFF.md for external AI agents & GitHub Actions native cross-compilation
 · Files: /AI_AGENT_HANDOFF.md, /Brain.md
 · Changed: Authored `/AI_AGENT_HANDOFF.md` documenting the verified v1.4.2 26-file Kotlin inventory (`16,392` lines), full implemented/partial/missing audit against `/scrap.md`, copy-pasteable GitHub Actions `cargo-ndk` + Android NDK 16 KB cross-compilation workflow, `Cargo.toml` (`exarmo-aarch64`, `memmap2`, `gimli`, `roaring`), zero-copy JNI `DirectByteBuffer` architecture, CMake C/C++ cross-compile flags, 15 prioritized upgrades, and non-negotiable test/regression invariants.

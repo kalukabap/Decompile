@@ -8,6 +8,23 @@ import java.nio.ByteOrder
 class CoreEngineTest {
 
     @Test
+    fun aobChunkBoundariesPatchesLimitsAndCancellation() {
+        val bytes = ByteArray(131080)
+        for (offset in listOf(65535, 131078)) {
+            bytes[offset] = 0xab.toByte()
+            bytes[offset + 1] = 0xcd.toByte()
+        }
+        val buffer = BinaryBuffer.fromBytes(bytes)
+        assertEquals(listOf(65535, 131078), BinaryAnalytics.searchPattern(buffer, "A? ?D"))
+        assertEquals(listOf(65535), BinaryAnalytics.searchPattern(buffer, "AB CD", maxHits = 1))
+        assertTrue(BinaryAnalytics.searchPattern(buffer, "AB CD", maxHits = 0).isEmpty())
+        assertTrue(BinaryAnalytics.searchPattern(buffer, "AB CD", cancelCheck = { true }).isEmpty())
+        buffer.applyPatch(65535, 0, byteArrayOf(0), "Remove boundary match")
+        assertEquals(listOf(131078), BinaryAnalytics.searchPattern(buffer, "AB CD"))
+        assertEquals(listOf(0, 1, 2), BinaryAnalytics.searchPattern(buffer, "?? ??", maxHits = 3))
+    }
+
+    @Test
     fun sampleElfParsesFunctionsStringsImportsAndDisassembly() {
         val bytes = SampleBinary.buildSampleSo()
         val bin = ElfParser.parse("libmain.so", bytes)
