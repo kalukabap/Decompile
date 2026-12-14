@@ -9,7 +9,7 @@ import java.io.IOException;
 /** Host JNI ABI regression check, using the exact Kotlin class and method names. */
 public final class NativeCore {
     private native int scanChunk(ByteBuffer input, int length, int[] values, int[] masks, int[] output);
-    private native long openMmap(String path, long offset, long length);
+    private native long openMmap(String path, long offset, long length) throws IOException;
     private native ByteBuffer mappedBuffer(long handle);
     private native boolean closeMmap(long handle);
 

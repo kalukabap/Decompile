@@ -160,15 +160,15 @@ class BinaryBuffer private constructor(
             val m = mapped
             if (m != null) {
                 return withBackingRead {
-                val b0 = m.get(offset).toInt() and 0xFF
-                val b1 = m.get(offset + 1).toInt() and 0xFF
-                val b2 = m.get(offset + 2).toInt() and 0xFF
-                val b3 = m.get(offset + 3).toInt() and 0xFF
-                if (littleEndian) {
-                    b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
-                } else {
-                    (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
-                }
+                    val b0 = m.get(offset).toInt() and 0xFF
+                    val b1 = m.get(offset + 1).toInt() and 0xFF
+                    val b2 = m.get(offset + 2).toInt() and 0xFF
+                    val b3 = m.get(offset + 3).toInt() and 0xFF
+                    if (littleEndian) {
+                        b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+                    } else {
+                        (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+                    }
                 }
             }
         }
@@ -216,10 +216,10 @@ class BinaryBuffer private constructor(
             val m = mapped
             if (m != null) {
                 return withBackingRead {
-                val dup = m.duplicate()
-                dup.position(offset)
-                dup.get(out, 0, avail)
-                out
+                    val dup = m.duplicate()
+                    dup.position(offset)
+                    dup.get(out, 0, avail)
+                    out
                 }
             }
         }

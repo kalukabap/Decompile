@@ -139,8 +139,10 @@ class WorkspaceActivity : AppCompatActivity() {
                     } else ""
                     val statusLine = "Exporting $label · %.1f%%  (%.1f MB · %.1f MB/s%s)".format(pct, mb, speed, eta)
                     mainHandler.post {
-                        exportProgressBar.progress = permille
-                        exportStatusTv.text = statusLine
+                        if (!isDestroyed && this@WorkspaceActivity.binary === binary) {
+                            exportProgressBar.progress = permille
+                            exportStatusTv.text = statusLine
+                        }
                     }
                 }
                 return !exportCancelled.get()
@@ -232,6 +234,9 @@ class WorkspaceActivity : AppCompatActivity() {
                     exportProgressPanel.visibility = View.GONE
                     Toast.makeText(this, "Export error: ${e.message}", Toast.LENGTH_LONG).show()
                 }
+            } finally {
+                // A stale-screen callback may be discarded after a project switch.
+                isExporting.set(false)
             }
         }
     }
@@ -440,6 +445,9 @@ class WorkspaceActivity : AppCompatActivity() {
         val snapshot = ProjectStore.acquireActiveBinary()
         val latest = snapshot?.first
         if (latest != null && latest !== binary) {
+            searchGeneration.incrementAndGet()
+            exportCancelled.set(true)
+            exportProgressPanel.visibility = View.GONE
             val previousLease = binaryLease
             binary = latest
             binaryLease = snapshot?.second
