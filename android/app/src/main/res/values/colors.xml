@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_root">#121417</color>
+    <color name="bg_surface">#1B1E23</color>
+    <color name="bg_elevated">#23272E</color>
+    <color name="border_subtle">#2E333B</color>
+    <color name="accent_blue">#2997FF</color>
+    <color name="text_primary">#E6E8EC</color>
+    <color name="text_secondary">#8E95A2</color>
+    <color name="syn_func">#E5C07B</color>
+    <color name="syn_plt">#C678DD</color>
+    <color name="syn_str">#E06C75</color>
+    <color name="syn_mnemonic">#56B6C2</color>
+    <color name="syn_comment">#6B7380</color>
+    <color name="syn_green">#98C379</color>
+</resources>

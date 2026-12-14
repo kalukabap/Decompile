@@ -1,0 +1,6 @@
+{
+  "name": "DroidLens",
+  "description": "Native Android ARM64/ARM32 ELF disassembler APK and download portal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
