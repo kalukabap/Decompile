@@ -27,6 +27,16 @@ jobs:
       - run: cargo fmt --manifest-path rust-core/Cargo.toml
       - run: cargo clippy --manifest-path rust-core/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --manifest-path rust-core/Cargo.toml --release
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Test JNI boundary on host
+        run: |
+          cargo build --manifest-path rust-core/Cargo.toml --release
+          mkdir -p rust-core/target/jni-smoke
+          javac -d rust-core/target/jni-smoke scripts/jni-smoke/com/droidlens/app/NativeCore.java
+          java -Djava.library.path=rust-core/target/release -cp rust-core/target/jni-smoke com.droidlens.app.NativeCore
 
   apk:
     needs: native-tests
