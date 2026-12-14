@@ -116,8 +116,11 @@ internal class NativeAnnotations(private val pages: NativePages, private val str
                 pages.remove(rd)
             }
             else -> {
-                val mask = batch.clobbers(index)
-                for (r in 0..30) if (mask and (1 shl r) != 0) pages.remove(r)
+                var mask = batch.clobbers(index)
+                while (mask != 0) {
+                    pages.remove(Integer.numberOfTrailingZeros(mask))
+                    mask = mask and (mask - 1)
+                }
             }
         }
         if (hasTarget) stringHit = strings[target]
