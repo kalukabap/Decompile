@@ -132,7 +132,7 @@ object BinaryAnalytics {
         cancelCheck: () -> Boolean = { false }
     ): List<Int> {
         val trimmed = query.trim()
-        if (trimmed.isEmpty() || buffer.size <= 0) return emptyList()
+        if (trimmed.isEmpty() || buffer.size <= 0 || maxHits <= 0) return emptyList()
 
         val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
         val isAob = !forceText && (
@@ -180,12 +180,28 @@ object BinaryAnalytics {
             val chunkSize = 65536
             val overlap = m - 1
             val buf = ByteArray(chunkSize + overlap)
+            // Reuse one direct transfer buffer; readChunk includes the live patch overlay.
+            val nativeInput = if (NativeCore.available) java.nio.ByteBuffer.allocateDirect(buf.size) else null
+            val nativeHits = if (nativeInput != null) IntArray(minOf(maxHits, chunkSize)) else null
             var filePos = 0
             while (filePos < buffer.size) {
                 if (cancelCheck()) break
                 val toRead = minOf(buf.size, buffer.size - filePos)
                 val readLen = buffer.readChunk(filePos, buf, toRead)
                 if (readLen < m) break
+                if (nativeInput != null && nativeHits != null) {
+                    nativeInput.clear()
+                    nativeInput.put(buf, 0, readLen)
+                    val count = NativeCore.scanChunk(nativeInput, readLen, patVals, patMasks, nativeHits)
+                    check(count >= 0 && count <= nativeHits.size) { "Native AOB scan failed" }
+                    for (hit in 0 until count) {
+                        hits.add(filePos + nativeHits[hit])
+                        if (hits.size >= maxHits) return hits
+                    }
+                    if (filePos + readLen >= buffer.size) break
+                    filePos += chunkSize
+                    continue
+                }
                 val scanLimit = readLen - m
                 var i = 0
                 while (i <= scanLimit) {
