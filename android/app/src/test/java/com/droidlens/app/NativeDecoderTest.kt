@@ -43,7 +43,9 @@ class NativeDecoderTest {
             assertEquals("nop", row().mnemonic)
             buffer.undoLastPatch()
             assertEquals("mov", row().mnemonic)
-            assertEquals("mov", decode(data, pc = 0x2000).mnemonic)
+            bytes(0x14000001).copyInto(data)
+            assertEquals(0x1004L, decode(data, pc = 0x1000).targetAddr)
+            assertEquals(0x2004L, decode(data, pc = 0x2000).targetAddr)
         } finally { buffer.close() }
     }
 
@@ -82,6 +84,7 @@ class NativeDecoderTest {
             val binary = base.copy(buffer = buffer, codeRegions = listOf(CodeRegion(".text", 0x1000, 0, data.size, 0)),
                 totalInsnCount = words.size, functions = emptyList(), funcByAddr = emptyMap(), strings = emptyList(),
                 stringsByAddr = emptyMap(), xrefsTo = emptyMap())
+            base.buffer.close()
             val output = ByteArrayOutputStream()
             val exported = ExportManager.writeFullLstFast(output, binary, emptyMap(), emptyMap())
             assertEquals(words.size.toLong(), exported.lineCount)

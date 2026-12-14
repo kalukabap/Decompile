@@ -52,15 +52,15 @@ fn gpr_mask(reg: Reg) -> u32 {
 }
 
 pub fn decode(input: &[u8], address: u64, little: bool, output: &mut [u8]) -> Result<usize, &'static str> {
-    if input.is_empty() || input.len() % 4 != 0 || input.len() / 4 > MAX_BATCH {
+    if input.is_empty() || !input.len().is_multiple_of(4) || input.len() / 4 > MAX_BATCH {
         return Err("Invalid decoder input length");
     }
     let count = input.len() / 4;
     let mut cursor = count * STRIDE;
     if cursor >= output.len() { return Err("Decoder output is too small"); }
     let mut sink = Text { text: String::with_capacity(256), scratch: String::with_capacity(64) };
-    for (index, bytes) in input.chunks_exact(4).enumerate() {
-        let bytes: [u8; 4] = bytes.try_into().map_err(|_| "Incomplete instruction")?;
+    for (index, bytes) in input.as_chunks::<4>().0.iter().enumerate() {
+        let bytes = *bytes;
         let word = if little { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) };
         let pc = address.wrapping_add(index as u64 * 4);
         sink.text.clear();
