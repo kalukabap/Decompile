@@ -5,11 +5,10 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 static MAPS: OnceLock<Mutex<HashMap<i64, Arc<Mmap>>>> = OnceLock::new();
-static NEXT_ID: AtomicI64 = AtomicI64::new(1);
+static NEXT_ID: Mutex<i64> = Mutex::new(1);
 
 fn registry() -> &'static Mutex<HashMap<i64, Arc<Mmap>>> {
     MAPS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -28,8 +27,12 @@ pub fn open(path: &Path, offset: u64, length: usize) -> io::Result<i64> {
     let mapped = unsafe { MmapOptions::new().offset(offset).len(length).map(&file)? };
     // Interactive readers jump between functions; advice failure is only a hint failure.
     let _ = mapped.advise(Advice::Random);
-    let handle = NEXT_ID.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-        .map_err(|_| io::Error::other("Mapping handle space exhausted"))?;
+    let handle = {
+        let mut next = NEXT_ID.lock().unwrap_or_else(|p| p.into_inner());
+        let handle = *next;
+        *next = next.checked_add(1).ok_or_else(|| io::Error::other("Mapping handle space exhausted"))?;
+        handle
+    };
     registry().lock().unwrap_or_else(|p| p.into_inner()).insert(handle, Arc::new(mapped));
     // The descriptor closes here; the mapping remains valid until its last owner drops.
     Ok(handle)

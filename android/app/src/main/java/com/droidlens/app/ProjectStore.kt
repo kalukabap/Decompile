@@ -4,7 +4,6 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.io.InputStream
 
 data class RecentItem(
@@ -300,7 +299,7 @@ object ProjectStore {
         onProgressMb: ((Long) -> Unit)? = null
     ): File {
         val out = makeCacheFile(context, name)
-        FileOutputStream(out).use { fos ->
+        BinaryFileWriter.replace(out) { fos ->
             val buf = ByteArray(65536)
             var copied = 0L
             var lastMb = -1L

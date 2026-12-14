@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import java.io.File
-import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -245,7 +244,7 @@ object ApkHelper {
         ZipFile(apkPath).use { zf ->
             val entry = zf.getEntry(entryName) ?: error("Entry not found: $entryName")
             zf.getInputStream(entry).use { ins ->
-                FileOutputStream(destFile).use { fos ->
+                BinaryFileWriter.replace(destFile) { fos ->
                     val buf = ByteArray(65536)
                     var copied = 0L
                     var lastMb = -1L
@@ -295,7 +294,7 @@ object ApkHelper {
             var entry: ZipEntry? = zis.nextEntry
             while (entry != null) {
                 if (entry.name == targetEntry) {
-                    FileOutputStream(destFile).use { fos ->
+                    BinaryFileWriter.replace(destFile) { fos ->
                         val buf = ByteArray(65536)
                         var copied = 0L
                         var lastMb = -1L

@@ -200,4 +200,29 @@ class BinaryBufferLifecycleTest {
             }
         } finally { file.delete() }
     }
+
+    @Test
+    fun replacingCacheFileKeepsExistingMappingImmutable() {
+        val directory = java.nio.file.Files.createTempDirectory("droidlens-replace-").toFile()
+        val file = File(directory, "same-library.so")
+        file.writeBytes(ByteArray(8192) { 42 })
+        try {
+            BinaryBuffer.fromFile(file).use { old ->
+                requireBackend(old)
+                BinaryFileWriter.replace(file) { it.write(byteArrayOf(7, 8, 9)) }
+                assertEquals(42, old.getU8(8191))
+                BinaryBuffer.fromFile(file).use { fresh ->
+                    requireBackend(fresh)
+                    assertEquals(3, fresh.size)
+                    assertEquals(7, fresh.getU8(0))
+                }
+                try {
+                    BinaryFileWriter.replace(file) { it.write(byteArrayOf(0)); error("interrupted import") }
+                    fail("Expected writer failure")
+                } catch (_: IllegalStateException) { }
+                assertArrayEquals(byteArrayOf(7, 8, 9), java.nio.file.Files.readAllBytes(file.toPath()))
+                assertEquals(listOf("same-library.so"), directory.listFiles()!!.map { it.name })
+            }
+        } finally { file.delete(); directory.delete() }
+    }
 }
