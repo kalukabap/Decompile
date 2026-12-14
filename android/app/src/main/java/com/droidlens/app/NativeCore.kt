@@ -6,7 +6,7 @@ import java.nio.ByteBuffer
 internal object NativeCore {
     val available: Boolean = try {
         System.loadLibrary("droidlens_core")
-        true
+        apiVersion() == 3
     } catch (_: UnsatisfiedLinkError) {
         false
     } catch (_: SecurityException) {
@@ -24,6 +24,7 @@ internal object NativeCore {
     external fun openMmap(path: String, offset: Long, length: Long): Long
     external fun mappedBuffer(handle: Long): ByteBuffer
     external fun closeMmap(handle: Long): Boolean
+    private external fun apiVersion(): Int
 
     external fun decodeBatch(input: ByteBuffer, length: Int, address: Long, littleEndian: Boolean, output: ByteBuffer): Int
 }

@@ -94,3 +94,4 @@ jobs:
           path: |
             android/app/build/outputs/apk/debug/app-debug.apk
             android/app/src/main/jniLibs/arm64-v8a/libdroidlens_core.so
+            rust-core/Cargo.lock

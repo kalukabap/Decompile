@@ -13,10 +13,12 @@ public final class NativeCore {
     private native ByteBuffer mappedBuffer(long handle);
     private native boolean closeMmap(long handle);
     private native int decodeBatch(ByteBuffer input, int length, long address, boolean littleEndian, ByteBuffer output);
+    private native int apiVersion();
 
     public static void main(String[] args) throws Exception {
         System.loadLibrary("droidlens_core");
         NativeCore core = new NativeCore();
+        require(core.apiVersion() == 3, "Native API and packet version");
         ByteBuffer input = ByteBuffer.allocateDirect(65538);
         input.put(65535, (byte) 0xab);
         input.put(65536, (byte) 0xcd);

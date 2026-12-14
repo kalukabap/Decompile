@@ -18,6 +18,7 @@ const _: () = assert!(exarmo_aarch64::Instruction::MAX_TEXT + 12 + STRIDE <= 512
 struct Text {
     text: String,
     scratch: String,
+    decimal_immediates: bool,
 }
 
 impl TokenSink for Text {
@@ -32,6 +33,9 @@ impl TokenSink for Text {
     }
 
     fn value(&mut self, kind: TokenKind, operand: Option<u8>, value: &dyn fmt::Display) -> fmt::Result {
+        if let TokenKind::Immediate(number) = kind {
+            if self.decimal_immediates { return write!(&mut self.text, "{number}"); }
+        }
         self.scratch.clear();
         write!(&mut self.scratch, "{value}")?;
         let rendered = match (kind, self.scratch.as_str()) {
@@ -58,7 +62,7 @@ pub fn decode(input: &[u8], address: u64, little: bool, output: &mut [u8]) -> Re
     let count = input.len() / 4;
     let mut cursor = count * STRIDE;
     if cursor >= output.len() { return Err("Decoder output is too small"); }
-    let mut sink = Text { text: String::with_capacity(256), scratch: String::with_capacity(64) };
+    let mut sink = Text { text: String::with_capacity(256), scratch: String::with_capacity(64), decimal_immediates: false };
     for (index, bytes) in input.as_chunks::<4>().0.iter().enumerate() {
         let bytes = *bytes;
         let word = if little { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) };
@@ -70,8 +74,12 @@ pub fn decode(input: &[u8], address: u64, little: bool, output: &mut [u8]) -> Re
         match exarmo_aarch64::decode(word) {
             Ok(instruction) => {
                 let at = instruction.at(pc);
+                let name = instruction.mnemonic().name();
+                sink.decimal_immediates = matches!(name, "lsl" | "lsr" | "asr" | "ror" | "ubfx" | "sbfx" | "bfi" | "bfxil" | "ubfiz" | "sbfiz" | "extr" | "tbz" | "tbnz");
                 at.write_tokens(&mut sink).map_err(|_| "Instruction formatting failed")?;
                 let branch = at.branch();
+                let read_only_registers = matches!(name, "cmp" | "cmn" | "tst" | "ccmp" | "ccmn" | "stp" | "stnp")
+                    || name.starts_with("str") || name.starts_with("stur") || name.starts_with("stlr") || name.starts_with("stllr");
                 flags |= match branch.kind {
                     BranchKind::Direct | BranchKind::Indirect => BRANCH,
                     BranchKind::DirectCall | BranchKind::IndirectCall => CALL,
@@ -86,7 +94,7 @@ pub fn decode(input: &[u8], address: u64, little: bool, output: &mut [u8]) -> Re
                             label = Some(reading.target(pc, *offset, 64));
                         }
                         // Conservative annotation invalidation, not a complete register-effect model.
-                        Operand::Reg(register) => clobbers |= gpr_mask(register.reg),
+                        Operand::Reg(register) if !read_only_registers => clobbers |= gpr_mask(register.reg),
                         Operand::Mem(memory) if memory.writeback != exarmo_aarch64::Writeback::None => {
                             clobbers |= gpr_mask(memory.base);
                         }
@@ -133,6 +141,7 @@ mod tests {
         assert_eq!(one(0xd503201f, 0).0, "nop");
         assert!(one(0xaa0103e0, 0).0.starts_with("mov\tx0, x1"));
         assert!(one(0xa8000400, 0).0.starts_with("stnp\t"));
+        assert_eq!(one(0xd37df020, 0).0, "lsl\tx0, x1, #3");
         let (text, flags, target) = one(0x97ffffff, 0x1000);
         assert_eq!(text, "bl\t0xffc");
         assert_eq!(flags & (CALL | TARGET), CALL | TARGET);

@@ -144,7 +144,7 @@ internal object NativeDecoder {
                     littleEndian: Boolean, pages: MutableMap<Int, Long>, strings: Map<Long, ElfString>): Instruction {
         val size = if (source is ByteArray) source.size else (source as BinaryBuffer).size
         if (offset < 0 || offset > size - 4) return Instruction(address, offset.toLong(), rawBytes, "dcd", "0x0")
-        val cache = local.get()
+        val cache = checkNotNull(local.get())
         var index = (offset - cache.offset) / 4
         val hit = cache.source.get() === source && cache.little == littleEndian &&
             offset >= cache.offset && (offset - cache.offset) % 4 == 0 && index < cache.batch.count &&

@@ -66,6 +66,8 @@ class NativeDecoderTest {
         decode(bytes(0x94000000.toInt()), pages = pages)
         assertFalse(pages.containsKey(0))
         assertTrue(pages.containsKey(19))
+        decode(bytes(0xf100027f.toInt()), pages = pages) // cmp x19,#0 must not clobber x19
+        assertTrue(pages.containsKey(19))
         val add = decode(bytes(0x91004261.toInt()), pages = pages) // add x1,x19,#0x10
         assertEquals(0xa010L, add.targetAddr)
         assertEquals("off_A010", add.autoComment)

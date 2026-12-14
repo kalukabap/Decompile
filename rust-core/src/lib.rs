@@ -1,6 +1,11 @@
 mod mapping;
 mod decoder;
 
+#[no_mangle]
+pub extern "system" fn Java_com_droidlens_app_NativeCore_apiVersion(_env: JNIEnv, _this: JObject) -> jint {
+    3
+}
+
 /// Bounded batch decode; no JVM objects or strings are allocated per instruction.
 #[no_mangle]
 pub extern "system" fn Java_com_droidlens_app_NativeCore_decodeBatch(
