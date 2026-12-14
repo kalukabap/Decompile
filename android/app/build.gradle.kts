@@ -32,7 +32,11 @@ android {
     }
 
     packaging {
-        jniLibs { useLegacyPackaging = false }
+        jniLibs {
+            useLegacyPackaging = false
+            // Cargo already strips this prebuilt library; packaging needs no local NDK.
+            keepDebugSymbols += "**/libdroidlens_core.so"
+        }
     }
 
     testOptions {

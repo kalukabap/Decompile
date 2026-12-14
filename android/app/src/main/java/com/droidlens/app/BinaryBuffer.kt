@@ -421,7 +421,7 @@ class BinaryBuffer private constructor(
         /**
          * Zero-copy direct memory-map of a contiguous byte slice inside a larger file
          * (e.g. an uncompressed ZipEntry.STORED .so inside an installed Android APK).
-         * Opens 150 MB libil2cpp.so in ~0 ms with 0 bytes copied to cache or Java heap.
+         * Maps large stored entries without copying their bytes to cache or Java heap.
          */
         fun fromFileSlice(file: File, sliceOffset: Long, sliceLength: Long): BinaryBuffer {
             val totalLen = file.length()
@@ -455,7 +455,7 @@ class BinaryBuffer private constructor(
             val handle = NativeCore.openMmap(file.absolutePath, offset, length)
             check(handle != 0L) { "Native mmap failed" }
             return try {
-                val view = NativeCore.mappedBuffer(handle).asReadOnlyBuffer()
+                val view = NativeCore.mappedBuffer(handle)
                 BinaryBuffer(length.toInt(), null, view, null, file, handle)
             } catch (failure: Throwable) {
                 NativeCore.closeMmap(handle)

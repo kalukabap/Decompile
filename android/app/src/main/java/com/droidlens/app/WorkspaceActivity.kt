@@ -450,7 +450,7 @@ class WorkspaceActivity : AppCompatActivity() {
             exportProgressPanel.visibility = View.GONE
             val previousLease = binaryLease
             binary = latest
-            binaryLease = snapshot?.second
+            binaryLease = snapshot.second
             previousLease?.close()
             rowMapper = DisasmRowMapper(binary)
             currentFunc = binary.functions.firstOrNull { !it.isPlt } ?: binary.functions.firstOrNull()

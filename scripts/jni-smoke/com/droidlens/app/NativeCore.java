@@ -37,8 +37,8 @@ public final class NativeCore {
             Files.write(file, source);
             long handle = core.openMmap(file.toString(), 17, 17001);
             try {
-                ByteBuffer mapped = core.mappedBuffer(handle).asReadOnlyBuffer();
-                require(mapped.isDirect() && mapped.capacity() == 17001, "Direct slice capacity");
+                ByteBuffer mapped = core.mappedBuffer(handle);
+                require(mapped.isDirect() && mapped.isReadOnly() && mapped.capacity() == 17001, "Read-only direct slice capacity");
                 require(mapped.get(0) == source[17] && mapped.get(17000) == source[17017], "Unaligned slice edges");
                 count = core.scanChunk(mapped, mapped.capacity(), new int[]{17, 18}, new int[]{255, 255}, output);
                 require(count == 8 && output[0] == 0 && output[1] == 251, "Scan read-only mmap directly");

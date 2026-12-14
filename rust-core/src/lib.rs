@@ -39,7 +39,10 @@ pub extern "system" fn Java_com_droidlens_app_NativeCore_mappedBuffer(
     };
     // The registry retains the Arc until the JVM owner's exclusive close.
     match unsafe { env.new_direct_byte_buffer(mapped.as_ptr() as *mut u8, mapped.len()) } {
-        Ok(buffer) => buffer.into_raw(),
+        Ok(buffer) => env.call_method(&buffer, "asReadOnlyBuffer", "()Ljava/nio/ByteBuffer;", &[])
+            .and_then(|value| value.l())
+            .map(|object| object.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
         Err(_) => std::ptr::null_mut(),
     }
 }

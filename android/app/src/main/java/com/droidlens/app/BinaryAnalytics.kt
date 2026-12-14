@@ -191,7 +191,7 @@ object BinaryAnalytics {
                 val mappedCount = nativeHits?.let {
                     buffer.scanMappedChunk(filePos, toRead, patVals, patMasks, it)
                 }
-                if (mappedCount != null && nativeHits != null) {
+                if (mappedCount != null) {
                     check(mappedCount >= 0 && mappedCount <= nativeHits.size) { "Native mapped AOB scan failed" }
                     for (hit in 0 until mappedCount) {
                         hits.add(filePos + nativeHits[hit])
