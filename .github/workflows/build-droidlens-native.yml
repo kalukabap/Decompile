@@ -61,7 +61,7 @@ jobs:
         with:
           workspaces: rust-core
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk --version 4.1.2 --locked
       - name: Install pinned NDK and Android SDK
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.2.12479018' 'platforms;android-34' 'build-tools;35.0.0'
@@ -70,7 +70,9 @@ jobs:
           echo "ANDROID_NDK=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - name: Build native ARM64 library
         working-directory: rust-core
-        run: cargo ndk -t arm64-v8a -p 26 -o ../android/app/src/main/jniLibs build --release
+        env:
+          CARGO_NDK_PLATFORM: '26'
+        run: cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release
       - name: Verify native architecture and 16 KB alignment
         run: python3 scripts/verify_native.py android/app/src/main/jniLibs/arm64-v8a/libdroidlens_core.so
       - name: Test and build Android
