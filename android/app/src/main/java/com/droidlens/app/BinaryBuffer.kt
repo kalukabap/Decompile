@@ -3,23 +3,85 @@ package com.droidlens.app
 import java.io.File
 import java.io.OutputStream
 import java.io.RandomAccessFile
-import java.nio.MappedByteBuffer
+import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
- * Zero-heap-pressure binary buffer backed by either a memory-mapped file (FileChannel.map)
+ * Zero-heap-pressure binary buffer backed by a native read-only mmap (when available),
+ * a FileChannel mapping fallback,
  * for huge 100+ MB .so / IL2CPP libraries, or an in-memory ByteArray for small generated samples.
  * Also maintains a non-destructive live byte-patch overlay with full Undo and streaming export.
  */
 class BinaryBuffer private constructor(
     val size: Int,
     private val rawArray: ByteArray?,
-    private val mapped: MappedByteBuffer?,
+    private val mapped: ByteBuffer?,
     private val raf: RandomAccessFile?,
-    val backingFile: File?
-) {
+    val backingFile: File?,
+    private val nativeHandle: Long = 0L
+) : AutoCloseable {
+
+    private val lifecycleLock = Any()
+    private val backingLock = ReentrantReadWriteLock()
+    private var leases = 0
+    private var closeRequested = false
+    @Volatile private var disposed = false
+
+    internal val usesNativeMapping: Boolean get() = nativeHandle != 0L
+    val isClosed: Boolean get() = disposed
+
+    /** One lease per worker/activity, never one JNI call per instruction. */
+    class ReadLease internal constructor(private val release: () -> Unit) : AutoCloseable {
+        private val closed = AtomicBoolean(false)
+        override fun close() {
+            if (closed.compareAndSet(false, true)) release()
+        }
+    }
+
+    fun retain(): ReadLease = synchronized(lifecycleLock) {
+        check(!disposed) { "Binary buffer is closed" }
+        leases++
+        ReadLease {
+            synchronized(lifecycleLock) {
+                leases--
+                if (closeRequested && leases == 0) disposeLocked()
+            }
+        }
+    }
+
+    inline fun <T> withReadLease(block: () -> T): T {
+        val lease = retain()
+        try { return block() } finally { lease.close() }
+    }
+
+    private inline fun <T> withBackingRead(block: () -> T): T {
+        // Managed arrays/channel mappings cannot be unmapped by close. Keep their hot path cheap.
+        if (nativeHandle == 0L) {
+            check(!disposed) { "Binary buffer is closed" }
+            return block()
+        }
+        return backingLock.read {
+            check(!disposed) { "Binary buffer is closed" }
+            block()
+        }
+    }
+
+    private fun disposeLocked() = backingLock.write {
+        if (!disposed) {
+            disposed = true
+            try {
+                if (nativeHandle != 0L) NativeCore.closeMmap(nativeHandle)
+            } finally {
+                raf?.close()
+            }
+        }
+    }
 
     data class PatchRecord(
         val fileOffset: Int,
@@ -49,6 +111,7 @@ class BinaryBuffer private constructor(
     }
 
     fun getByte(offset: Int): Byte {
+        check(!disposed) { "Binary buffer is closed" }
         if (offset < 0 || offset >= size) return 0
         if (patchOverlay.isNotEmpty()) {
             patchOverlay[offset]?.let { return it }
@@ -57,25 +120,28 @@ class BinaryBuffer private constructor(
     }
 
     fun rawByte(offset: Int): Byte {
+        check(!disposed) { "Binary buffer is closed" }
         if (offset < 0 || offset >= size) return 0
         val arr = rawArray
-        if (arr != null) return arr[offset]
+        if (arr != null) return withBackingRead { arr[offset] }
         val m = mapped
-        if (m != null) return m.get(offset)
+        if (m != null) return withBackingRead { m.get(offset) }
         return 0
     }
 
     fun getU8(offset: Int): Int = getByte(offset).toInt() and 0xFF
 
     fun getU16(offset: Int, littleEndian: Boolean): Int {
-        if (offset < 0 || offset + 2 > size) return 0
+        check(!disposed) { "Binary buffer is closed" }
+        if (offset < 0 || offset > size - 2) return 0
         val b0 = getU8(offset)
         val b1 = getU8(offset + 1)
         return if (littleEndian) (b0 or (b1 shl 8)) else ((b0 shl 8) or b1)
     }
 
     fun getU32(offset: Int, littleEndian: Boolean): Int {
-        if (offset < 0 || offset + 4 > size) return 0
+        check(!disposed) { "Binary buffer is closed" }
+        if (offset < 0 || offset > size - 4) return 0
         if (patchOverlay.isEmpty()) {
             val arr = rawArray
             if (arr != null) {
@@ -93,14 +159,16 @@ class BinaryBuffer private constructor(
             }
             val m = mapped
             if (m != null) {
+                return withBackingRead {
                 val b0 = m.get(offset).toInt() and 0xFF
                 val b1 = m.get(offset + 1).toInt() and 0xFF
                 val b2 = m.get(offset + 2).toInt() and 0xFF
                 val b3 = m.get(offset + 3).toInt() and 0xFF
-                return if (littleEndian) {
+                if (littleEndian) {
                     b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
                 } else {
                     (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+                }
                 }
             }
         }
@@ -119,7 +187,8 @@ class BinaryBuffer private constructor(
         getU32(offset, littleEndian).toLong() and 0xFFFFFFFFL
 
     fun getU64(offset: Int, littleEndian: Boolean): Long {
-        if (offset < 0 || offset + 8 > size) return 0L
+        check(!disposed) { "Binary buffer is closed" }
+        if (offset < 0 || offset > size - 8) return 0L
         var res = 0L
         if (littleEndian) {
             for (i in 0 until 8) {
@@ -134,6 +203,7 @@ class BinaryBuffer private constructor(
     }
 
     fun copyBytes(offset: Int, length: Int): ByteArray {
+        check(!disposed) { "Binary buffer is closed" }
         val out = ByteArray(length)
         if (offset < 0 || offset >= size) return out
         val avail = minOf(length, size - offset)
@@ -145,10 +215,12 @@ class BinaryBuffer private constructor(
             }
             val m = mapped
             if (m != null) {
+                return withBackingRead {
                 val dup = m.duplicate()
                 dup.position(offset)
                 dup.get(out, 0, avail)
-                return out
+                out
+                }
             }
         }
         for (i in 0 until avail) {
@@ -158,16 +230,19 @@ class BinaryBuffer private constructor(
     }
 
     fun readChunk(offset: Int, dst: ByteArray, length: Int): Int {
+        check(!disposed) { "Binary buffer is closed" }
         if (offset < 0 || offset >= size || length <= 0) return 0
         val avail = minOf(length, size - offset, dst.size)
         val arr = rawArray
         if (arr != null) {
             System.arraycopy(arr, offset, dst, 0, avail)
         } else {
-            val m = mapped ?: return 0
-            val dup = m.duplicate()
-            dup.position(offset)
-            dup.get(dst, 0, avail)
+            withBackingRead {
+                val m = mapped ?: return 0
+                val dup = m.duplicate()
+                dup.position(offset)
+                dup.get(dst, 0, avail)
+            }
         }
         if (patchOverlay.isNotEmpty()) {
             val end = offset + avail
@@ -180,8 +255,27 @@ class BinaryBuffer private constructor(
         return avail
     }
 
+    /** Null means patches or a managed backend require the patch-aware copied path. */
+    internal fun scanMappedChunk(
+        offset: Int, length: Int, values: IntArray, masks: IntArray, output: IntArray
+    ): Int? {
+        if (nativeHandle == 0L) return null
+        require(offset >= 0 && length >= 0 && offset <= size - length)
+        // Same lock order as applyPatch -> copyBytes -> backing read.
+        return synchronized(patchLock) {
+            if (patchOverlay.isNotEmpty()) return@synchronized null
+            withBackingRead {
+                val view = mapped!!.duplicate()
+                view.position(offset)
+                view.limit(offset + length)
+                NativeCore.scanChunk(view.slice(), length, values, masks, output)
+            }
+        }
+    }
+
     fun applyPatch(fileOffset: Int, vaddr: Long, newBytes: ByteArray, description: String): Boolean {
-        if (fileOffset < 0 || fileOffset + newBytes.size > size || newBytes.isEmpty()) return false
+        check(!disposed) { "Binary buffer is closed" }
+        if (fileOffset < 0 || fileOffset > size || newBytes.size > size - fileOffset || newBytes.isEmpty()) return false
         synchronized(patchLock) {
             val oldBytes = copyBytes(fileOffset, newBytes.size)
             for (i in newBytes.indices) {
@@ -231,13 +325,13 @@ class BinaryBuffer private constructor(
     /**
      * Computes SHA-256 of the original file in 64 KB chunks with zero large-heap allocations.
      */
-    fun computeSha256(): String {
+    fun computeSha256(): String = withReadLease {
         val md = MessageDigest.getInstance("SHA-256")
         val arr = rawArray
         if (arr != null) {
-            return md.digest(arr).joinToString("") { "%02x".format(it) }
+            return@withReadLease md.digest(arr).joinToString("") { "%02x".format(it) }
         }
-        val m = mapped ?: return "0".repeat(64)
+        val m = mapped ?: return@withReadLease "0".repeat(64)
         val dup = m.duplicate()
         dup.position(0)
         val chunk = ByteArray(65536)
@@ -248,7 +342,7 @@ class BinaryBuffer private constructor(
             md.update(chunk, 0, take)
             remaining -= take
         }
-        return md.digest().joinToString("") { "%02x".format(it) }
+        return@withReadLease md.digest().joinToString("") { "%02x".format(it) }
     }
 
     /**
@@ -258,13 +352,13 @@ class BinaryBuffer private constructor(
     fun writePatchedTo(
         os: OutputStream,
         onProgress: ((writtenBytes: Long, totalBytes: Long) -> Boolean)? = null
-    ): Boolean {
+    ): Boolean = withReadLease {
         val chunk = ByteArray(262_144)
         val total = size.toLong().coerceAtLeast(1L)
         var off = 0
         if (onProgress != null && !onProgress(0L, total)) {
             os.flush()
-            return false
+            return@withReadLease false
         }
         while (off < size) {
             val n = readChunk(off, chunk, chunk.size)
@@ -273,17 +367,22 @@ class BinaryBuffer private constructor(
             off += n
             if (onProgress != null && !onProgress(off.toLong(), total)) {
                 os.flush()
-                return false
+                return@withReadLease false
             }
         }
         os.flush()
         onProgress?.invoke(off.toLong(), total)
-        return true
+        return@withReadLease true
+    }
+
+    override fun close() = synchronized(lifecycleLock) {
+        closeRequested = true
+        if (leases == 0) disposeLocked()
     }
 
     fun closeQuietly() {
         try {
-            raf?.close()
+            close()
         } catch (_: Exception) {
         }
     }
@@ -294,7 +393,7 @@ class BinaryBuffer private constructor(
         }
 
         /**
-         * Opens a file on disk using a memory-mapped MappedByteBuffer (off-heap OS page cache).
+         * Opens a native mmap when available, with a managed FileChannel fallback.
          * Supports 100+ MB libil2cpp.so files without touching Java heap.
          */
         fun fromFile(file: File): BinaryBuffer {
@@ -302,9 +401,12 @@ class BinaryBuffer private constructor(
             require(len > 0L) { "File is empty: ${file.name}" }
             require(len <= Int.MAX_VALUE.toLong()) { "File exceeds 2 GB limit (${len / (1024 * 1024)} MB)." }
             val sz = len.toInt()
+            if (NativeCore.available) return fromNativeFileSlice(file, 0L, len)
             // For small files (<= 4 MB), loading into ByteArray is tiny and slightly faster
             if (sz <= 4 * 1024 * 1024) {
-                return BinaryBuffer(sz, file.readBytes(), null, null, file)
+                val bytes = ByteArray(sz)
+                RandomAccessFile(file, "r").use { it.readFully(bytes) }
+                return BinaryBuffer(sz, bytes, null, null, file)
             }
             val raf = RandomAccessFile(file, "r")
             return try {
@@ -323,13 +425,14 @@ class BinaryBuffer private constructor(
          */
         fun fromFileSlice(file: File, sliceOffset: Long, sliceLength: Long): BinaryBuffer {
             val totalLen = file.length()
-            require(sliceOffset >= 0L && sliceLength > 0L && sliceOffset + sliceLength <= totalLen) {
+            require(sliceOffset >= 0L && sliceLength > 0L && sliceOffset <= totalLen && sliceLength <= totalLen - sliceOffset) {
                 "Invalid file slice [$sliceOffset .. ${sliceOffset + sliceLength}) for ${file.name} ($totalLen bytes)."
             }
             require(sliceLength <= Int.MAX_VALUE.toLong()) {
                 "Binary slice exceeds 2 GB limit (${sliceLength / (1024 * 1024)} MB)."
             }
             val sz = sliceLength.toInt()
+            if (NativeCore.available) return fromNativeFileSlice(file, sliceOffset, sliceLength)
             val raf = RandomAccessFile(file, "r")
             return try {
                 if (sz <= 4 * 1024 * 1024) {
@@ -345,6 +448,18 @@ class BinaryBuffer private constructor(
             } catch (e: Throwable) {
                 try { raf.close() } catch (_: Exception) {}
                 throw e
+            }
+        }
+
+        private fun fromNativeFileSlice(file: File, offset: Long, length: Long): BinaryBuffer {
+            val handle = NativeCore.openMmap(file.absolutePath, offset, length)
+            check(handle != 0L) { "Native mmap failed" }
+            return try {
+                val view = NativeCore.mappedBuffer(handle).asReadOnlyBuffer()
+                BinaryBuffer(length.toInt(), null, view, null, file, handle)
+            } catch (failure: Throwable) {
+                NativeCore.closeMmap(handle)
+                throw failure
             }
         }
     }

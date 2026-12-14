@@ -46,6 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class WorkspaceActivity : AppCompatActivity() {
 
     private lateinit var binary: LoadedBinary
+    private var binaryLease: BinaryBuffer.ReadLease? = null
     private lateinit var rowMapper: DisasmRowMapper
     private var currentAddr: Long = 0L
     private var currentFunc: ElfFunction? = null
@@ -117,7 +118,7 @@ class WorkspaceActivity : AppCompatActivity() {
         exportProgressPanel.visibility = View.VISIBLE
 
         val startMs = System.currentTimeMillis()
-        Thread {
+        startBinaryTask { binary ->
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             var lastUiUpdateMs = 0L
 
@@ -219,20 +220,20 @@ class WorkspaceActivity : AppCompatActivity() {
                     }
                 }
 
-                runOnUiThread {
+                postBinaryResult(binary) {
                     isExporting.set(false)
                     exportProgressPanel.visibility = View.GONE
                     appendLog(summary)
                     Toast.makeText(this, summary, Toast.LENGTH_LONG).show()
                 }
             } catch (e: Throwable) {
-                runOnUiThread {
+                postBinaryResult(binary) {
                     isExporting.set(false)
                     exportProgressPanel.visibility = View.GONE
                     Toast.makeText(this, "Export error: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
-        }.start()
+        }
     }
 
     private val compareOldBinaryLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -242,7 +243,7 @@ class WorkspaceActivity : AppCompatActivity() {
             .setMessage("Streaming and parsing older binary...")
             .setCancelable(false)
             .show()
-        Thread {
+        startBinaryTask { binary ->
             var oldParsed: LoadedBinary? = null
             try {
                 val cacheFile = contentResolver.openInputStream(uri)?.use { ins ->
@@ -259,7 +260,7 @@ class WorkspaceActivity : AppCompatActivity() {
                     currentComments = ProjectStore.comments
                 )
                 ProjectStore.saveAnnotationsForActive(this)
-                runOnUiThread {
+                postBinaryResult(binary) {
                     dlg.dismiss()
                     appendLog(res.summary)
                     disasmAdapter?.notifyDataSetChanged()
@@ -270,14 +271,14 @@ class WorkspaceActivity : AppCompatActivity() {
                         .show()
                 }
             } catch (e: Throwable) {
-                runOnUiThread {
+                postBinaryResult(binary) {
                     dlg.dismiss()
                     Toast.makeText(this, "Compare failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             } finally {
                 oldParsed?.buffer?.closeQuietly()
             }
-        }.start()
+        }
     }
 
     private val metadataPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -287,36 +288,37 @@ class WorkspaceActivity : AppCompatActivity() {
             .setMessage("Streaming global-metadata.dat...")
             .setCancelable(false)
             .show()
-        Thread {
+        startBinaryTask { binary ->
             try {
                 val cacheFile = contentResolver.openInputStream(uri)?.use { ins ->
                     ProjectStore.streamToCacheFile(this, "il2cpp_meta.dat", ins)
                 } ?: error("Read failed")
                 ProjectStore.activeIl2Cpp = Il2CppParser.parseFile(cacheFile)
-                runOnUiThread {
+                postBinaryResult(binary) {
                     dlg.dismiss()
                     val data = ProjectStore.activeIl2Cpp
                     appendLog("Loaded IL2CPP v${data?.version}: ${data?.classes?.size} classes, ${data?.methods?.size} methods")
                     if (activeTab == "IL2CPP") renderActiveTab()
                 }
             } catch (e: Throwable) {
-                runOnUiThread {
+                postBinaryResult(binary) {
                     dlg.dismiss()
                     Toast.makeText(this, "Metadata error: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
-        }.start()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ProjectStore.loadUiPrefs(this)
-        val loaded = ProjectStore.activeBinary
+        val loaded = ProjectStore.acquireActiveBinary()
         if (loaded == null) {
             finish()
             return
         }
-        binary = loaded
+        binary = loaded.first
+        binaryLease = loaded.second
         rowMapper = DisasmRowMapper(binary)
         currentFunc = binary.functions.firstOrNull { !it.isPlt } ?: binary.functions.firstOrNull()
         currentAddr = currentFunc?.addr ?: binary.entryPoint
@@ -434,9 +436,14 @@ class WorkspaceActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        val latest = ProjectStore.activeBinary
+        if (!::binary.isInitialized) return
+        val snapshot = ProjectStore.acquireActiveBinary()
+        val latest = snapshot?.first
         if (latest != null && latest !== binary) {
+            val previousLease = binaryLease
             binary = latest
+            binaryLease = snapshot?.second
+            previousLease?.close()
             rowMapper = DisasmRowMapper(binary)
             currentFunc = binary.functions.firstOrNull { !it.isPlt } ?: binary.functions.firstOrNull()
             currentAddr = currentFunc?.addr ?: binary.entryPoint
@@ -445,9 +452,40 @@ class WorkspaceActivity : AppCompatActivity() {
             updateFooterAndCursor()
             renderActiveTab()
         } else if (::binary.isInitialized) {
+            snapshot?.second?.close()
             outputConsole.text = ProjectStore.scriptOutputLog
             updateFooterAndCursor()
             disasmAdapter?.notifyDataSetChanged()
+        }
+    }
+
+    override fun onDestroy() {
+        exportCancelled.set(true)
+        searchGeneration.incrementAndGet()
+        mainHandler.removeCallbacksAndMessages(null)
+        binaryLease?.close()
+        binaryLease = null
+        super.onDestroy()
+    }
+
+    /** Pin the exact binary before scheduling; release even on cancellation or failure. */
+    private fun startBinaryTask(work: (LoadedBinary) -> Unit) {
+        if (isDestroyed || !::binary.isInitialized) return
+        val snapshot = binary
+        val lease = snapshot.buffer.retain()
+        try {
+            Thread {
+                try { work(snapshot) } finally { lease.close() }
+            }.start()
+        } catch (failure: Throwable) {
+            lease.close()
+            throw failure
+        }
+    }
+
+    private fun postBinaryResult(expected: LoadedBinary, work: () -> Unit) {
+        runOnUiThread {
+            if (!isDestroyed && ::binary.isInitialized && binary === expected) work()
         }
     }
 
@@ -660,13 +698,13 @@ class WorkspaceActivity : AppCompatActivity() {
             }
 
             counterTv.text = "..."
-            Thread {
+            startBinaryTask { binary ->
                 val matches = ArrayList<DisasmHit>(200)
                 val seenAddrs = HashSet<Long>(256)
 
                 // 1) Fast pass: search ALL functions (demangled + raw + hex addr)
                 for (f in binary.functions) {
-                    if (searchGeneration.get() != gen) return@Thread
+                    if (searchGeneration.get() != gen) return@startBinaryTask
                     val disp = ProjectStore.displayName(f.addr, f.rawName)
                     val hexAddr = f.addr.toString(16)
                     if (disp.lowercase().contains(q) || f.rawName.lowercase().contains(q) || hexAddr.contains(q)) {
@@ -683,7 +721,7 @@ class WorkspaceActivity : AppCompatActivity() {
                 if (curFn != null && matches.size < 250 && searchGeneration.get() == gen) {
                     val insns = binary.decodeFunctionInsns(curFn, maxInsns = 4096)
                     for (insn in insns) {
-                        if (searchGeneration.get() != gen) return@Thread
+                        if (searchGeneration.get() != gen) return@startBinaryTask
                         val lineText = "${insn.mnemonic} ${insn.operands} ${insn.autoComment}"
                         if (lineText.lowercase().contains(q)) {
                             val rowPos = rowMapper.rowPositionForAddr(insn.addr)
@@ -698,7 +736,7 @@ class WorkspaceActivity : AppCompatActivity() {
                 // 3) Fast pass: search strings (with precomputed xref jump if available)
                 if (matches.size < 250 && binary.xrefsPrecomputed) {
                     for (s in binary.strings) {
-                        if (searchGeneration.get() != gen) return@Thread
+                        if (searchGeneration.get() != gen) return@startBinaryTask
                         if (s.value.lowercase().contains(q)) {
                             val ref = binary.xrefsTo[s.addr]?.firstOrNull()
                             if (ref != null) {
@@ -726,7 +764,7 @@ class WorkspaceActivity : AppCompatActivity() {
                         var off = region.fileOffset + startLocal * 4
                         var addr = region.vaddr + startLocal.toLong() * 4L
                         for (i in startLocal until region.insnCount) {
-                            if ((i and 0x3FF) == 0 && searchGeneration.get() != gen) return@Thread
+                            if ((i and 0x3FF) == 0 && searchGeneration.get() != gen) return@startBinaryTask
                             if (scanned++ >= maxScanInsns) break@outer
                             val insn = ArmDisassembler.decodeSingle(
                                 binary.buffer, off, addr, binary.arch, binary.isLittleEndian, adrpPages, binary.stringsByAddr
@@ -746,7 +784,7 @@ class WorkspaceActivity : AppCompatActivity() {
                 }
 
                 if (searchGeneration.get() == gen) {
-                    runOnUiThread {
+                    postBinaryResult(binary) {
                         disasmSearchMatches = matches
                         disasmMatchCursor = if (matches.isNotEmpty()) 0 else -1
                         counterTv.text = if (matches.isEmpty()) "0/0" else "1/${matches.size}"
@@ -755,7 +793,7 @@ class WorkspaceActivity : AppCompatActivity() {
                         }
                     }
                 }
-            }.start()
+            }
         }
 
         searchInput.setOnEditorActionListener { _, actionId, event ->
@@ -1173,7 +1211,7 @@ class WorkspaceActivity : AppCompatActivity() {
             }
             body.addView(makeSimpleListRecycler(listOf("Scanning callers & callees...")) {})
             val gen = searchGeneration.incrementAndGet()
-            Thread {
+            startBinaryTask { binary ->
                 val fnTitle = ProjectStore.displayNameShort(fn.addr, fn.rawName, 48)
                 val cg = ControlFlowAnalyzer.buildCallGraph(binary, fn)
                 val lines = ArrayList<String>()
@@ -1183,12 +1221,12 @@ class WorkspaceActivity : AppCompatActivity() {
                 lines.add("=== Callees from $fnTitle (${cg.callees.size}) ===")
                 if (cg.callees.isEmpty()) lines.add("  (none detected)") else cg.callees.forEach { lines.add("  -> $it") }
                 if (searchGeneration.get() == gen) {
-                    runOnUiThread {
+                    postBinaryResult(binary) {
                         body.removeAllViews()
                         body.addView(makeSimpleListRecycler(lines) {})
                     }
                 }
-            }.start()
+            }
         }
 
         flowBtn.setOnClickListener { showFlow() }
@@ -1380,10 +1418,10 @@ class WorkspaceActivity : AppCompatActivity() {
             val gen = searchGeneration.incrementAndGet()
             countBar.text = "Filtering..."
             val r = Runnable {
-                Thread {
+                startBinaryTask { binary ->
                     val out = ArrayList<ElfFunction>()
                     for (fn in binary.functions) {
-                        if (searchGeneration.get() != gen) return@Thread
+                        if (searchGeneration.get() != gen) return@startBinaryTask
                         val disp = ProjectStore.displayName(fn.addr, fn.rawName)
                         val chipOk = when (chip) {
                             "sub_" -> disp.startsWith("sub_")
@@ -1403,13 +1441,13 @@ class WorkspaceActivity : AppCompatActivity() {
                         }
                     }
                     if (searchGeneration.get() == gen) {
-                        runOnUiThread {
+                        postBinaryResult(binary) {
                             filtered = out
                             countBar.text = "Showing ${out.size} / ${binary.functions.size} functions"
                             adapter.notifyDataSetChanged()
                         }
                     }
-                }.start()
+                }
             }
             pendingRun = r
             mainHandler.postDelayed(r, 150L)
@@ -1519,18 +1557,18 @@ class WorkspaceActivity : AppCompatActivity() {
                 val q = s?.toString()?.trim()?.lowercase().orEmpty()
                 val gen = searchGeneration.incrementAndGet()
                 val r = Runnable {
-                    Thread {
+                    startBinaryTask { binary ->
                         val out = if (q.isEmpty()) binary.strings else binary.strings.filter {
                             it.value.lowercase().contains(q) || it.addr.toString(16).contains(q)
                         }
                         if (searchGeneration.get() == gen) {
-                            runOnUiThread {
+                            postBinaryResult(binary) {
                                 items = out
                                 countBar.text = "Showing ${out.size} / ${binary.strings.size} strings"
                                 adapter.notifyDataSetChanged()
                             }
                         }
-                    }.start()
+                    }
                 }
                 pendingRun = r
                 mainHandler.postDelayed(r, 150L)
@@ -1545,9 +1583,9 @@ class WorkspaceActivity : AppCompatActivity() {
             .setMessage("Scanning references to \"${s.value.take(40)}\"...")
             .setCancelable(false)
             .show()
-        Thread {
+        startBinaryTask { binary ->
             val xrefs = binary.getXrefsTo(s.addr, 50)
-            runOnUiThread {
+            postBinaryResult(binary) {
                 dlg.dismiss()
                 if (xrefs.isEmpty()) {
                     AlertDialog.Builder(this)
@@ -1580,7 +1618,7 @@ class WorkspaceActivity : AppCompatActivity() {
                         .show()
                 }
             }
-        }.start()
+        }
     }
 
     // ==================== NAMES (WITH FILTER) ====================
@@ -1816,10 +1854,10 @@ class WorkspaceActivity : AppCompatActivity() {
                 val q = s?.toString()?.trim()?.lowercase().orEmpty()
                 val gen = searchGeneration.incrementAndGet()
                 val r = Runnable {
-                    Thread {
+                    startBinaryTask { binary ->
                         val out = ArrayList<Pair<String, String>>(500)
                         for (c in data.classes) {
-                            if (searchGeneration.get() != gen) return@Thread
+                            if (searchGeneration.get() != gen) return@startBinaryTask
                             val full = if (c.namespace.isNotEmpty()) "${c.namespace}.${c.name}" else c.name
                             if (q.isEmpty() || full.lowercase().contains(q)) {
                                 out.add("[CLASS] $full" to c.name)
@@ -1828,7 +1866,7 @@ class WorkspaceActivity : AppCompatActivity() {
                         }
                         if (q.isNotEmpty() && out.size < 1500) {
                             for (m in data.methods) {
-                                if (searchGeneration.get() != gen) return@Thread
+                                if (searchGeneration.get() != gen) return@startBinaryTask
                                 val full = if (m.className.isNotEmpty()) "${m.className}::${m.name}()" else "${m.name}()"
                                 if (full.lowercase().contains(q)) {
                                     out.add("[METHOD] $full" to m.name)
@@ -1837,12 +1875,12 @@ class WorkspaceActivity : AppCompatActivity() {
                             }
                         }
                         if (searchGeneration.get() == gen) {
-                            runOnUiThread {
+                            postBinaryResult(binary) {
                                 shown = out
                                 adapter.notifyDataSetChanged()
                             }
                         }
-                    }.start()
+                    }
                 }
                 pendingRun = r
                 mainHandler.postDelayed(r, 180L)
@@ -1866,16 +1904,16 @@ class WorkspaceActivity : AppCompatActivity() {
         contentContainer.addView(status)
 
         val gen = searchGeneration.incrementAndGet()
-        Thread {
+        startBinaryTask { binary ->
             val direct = binary.getXrefsTo(targetAddr, 200)
             val funcRefs = if (funcAddr != targetAddr) binary.getXrefsTo(funcAddr, 200) else emptyList()
             val all = (direct + funcRefs).distinctBy { it.fromAddr to it.toAddr }
-            if (searchGeneration.get() != gen) return@Thread
-            runOnUiThread {
+            if (searchGeneration.get() != gen) return@startBinaryTask
+            postBinaryResult(binary) {
                 contentContainer.removeAllViews()
                 if (all.isEmpty()) {
                     contentContainer.addView(makeSimpleListRecycler(listOf("No Xrefs pointing to 0x${targetAddr.toString(16).uppercase()}.")) {})
-                    return@runOnUiThread
+                    return@postBinaryResult
                 }
                 val lines = all.map {
                     val fromFn = if (ProjectStore.demangleSymbols) CppDemangler.demangleShort(it.fromFunc, 38) else it.fromFunc
@@ -1885,7 +1923,7 @@ class WorkspaceActivity : AppCompatActivity() {
                     jumpToAddress(all[idx].fromAddr, recordHistory = true, switchToDisasm = true)
                 })
             }
-        }.start()
+        }
     }
 
     // ==================== UNIFIED SEARCH TAB (FIXED & FAST) ====================
@@ -1990,7 +2028,7 @@ class WorkspaceActivity : AppCompatActivity() {
             statusTv.text = "Searching ($mode) for \"$q\"..."
             resultContainer.removeAllViews()
 
-            Thread {
+            startBinaryTask { binary ->
                 val t0 = System.currentTimeMillis()
                 val hits = ArrayList<UnifiedSearchHit>(300)
                 val ql = q.lowercase()
@@ -1998,7 +2036,7 @@ class WorkspaceActivity : AppCompatActivity() {
 
                 if (mode == "All" || mode == "Functions") {
                     for (fn in binary.functions) {
-                        if (cancel()) return@Thread
+                        if (cancel()) return@startBinaryTask
                         val disp = ProjectStore.displayName(fn.addr, fn.rawName)
                         if (disp.lowercase().contains(ql) || fn.rawName.lowercase().contains(ql) || fn.addr.toString(16).contains(ql)) {
                             hits.add(
@@ -2017,7 +2055,7 @@ class WorkspaceActivity : AppCompatActivity() {
 
                 if ((mode == "All" || mode == "Strings") && hits.size < 300) {
                     for (s in binary.strings) {
-                        if (cancel()) return@Thread
+                        if (cancel()) return@startBinaryTask
                         if (s.value.lowercase().contains(ql)) {
                             hits.add(
                                 UnifiedSearchHit(
@@ -2035,7 +2073,7 @@ class WorkspaceActivity : AppCompatActivity() {
 
                 if ((mode == "All" || mode == "Imports") && hits.size < 300) {
                     for (imp in binary.imports) {
-                        if (cancel()) return@Thread
+                        if (cancel()) return@startBinaryTask
                         val dem = CppDemangler.demangle(imp.name)
                         if (dem.lowercase().contains(ql) || imp.name.lowercase().contains(ql)) {
                             val plt = binary.functions.firstOrNull { it.rawName == "${imp.name}@plt" }
@@ -2079,8 +2117,8 @@ class WorkspaceActivity : AppCompatActivity() {
                 }
 
                 val elapsed = System.currentTimeMillis() - t0
-                if (cancel()) return@Thread
-                runOnUiThread {
+                if (cancel()) return@startBinaryTask
+                postBinaryResult(binary) {
                     statusTv.text = "Found ${hits.size} match(es) in ${"%.2f".format(elapsed / 1000.0)}s"
                     val labels = if (hits.isEmpty()) listOf("No matches found for \"$q\".") else hits.map { it.title }
                     resultContainer.removeAllViews()
@@ -2121,7 +2159,7 @@ class WorkspaceActivity : AppCompatActivity() {
                         }
                     })
                 }
-            }.start()
+            }
         }
 
         goBtn.setOnClickListener { executeSearch() }
@@ -2149,7 +2187,7 @@ class WorkspaceActivity : AppCompatActivity() {
         }
         contentContainer.addView(loading)
         val gen = searchGeneration.incrementAndGet()
-        Thread {
+        startBinaryTask { binary ->
             val lines = ArrayList<String>()
             lines.add("=== Program Headers (Segments) ===")
             for (s in binary.segments) {
@@ -2164,12 +2202,12 @@ class WorkspaceActivity : AppCompatActivity() {
                 lines.add("${sec.name.padEnd(16)} ${sec.flags.padEnd(4)} $hStr$warn  addr=0x${sec.addr.toString(16)} sz=0x${sec.size.toString(16)}")
             }
             if (searchGeneration.get() == gen) {
-                runOnUiThread {
+                postBinaryResult(binary) {
                     contentContainer.removeAllViews()
                     contentContainer.addView(makeSimpleListRecycler(lines) {})
                 }
             }
-        }.start()
+        }
     }
 
     private fun renderInfoTab() {
@@ -2186,7 +2224,7 @@ class WorkspaceActivity : AppCompatActivity() {
         contentContainer.addView(scroll)
 
         val gen = searchGeneration.incrementAndGet()
-        Thread {
+        startBinaryTask { binary ->
             val fileEntropy = BinaryAnalytics.computeEntropy(binary.buffer)
             val info = buildString {
                 appendLine("File         : ${binary.fileName}")
@@ -2220,9 +2258,9 @@ class WorkspaceActivity : AppCompatActivity() {
                 if (binary.neededLibs.isEmpty()) appendLine("  (none)") else binary.neededLibs.forEach { appendLine("  - $it") }
             }
             if (searchGeneration.get() == gen) {
-                runOnUiThread { tv.text = info }
+                postBinaryResult(binary) { tv.text = info }
             }
-        }.start()
+        }
     }
 
     private fun renderNotesTab() {
@@ -2350,9 +2388,9 @@ class WorkspaceActivity : AppCompatActivity() {
             })
             add("Copy unique AOB signature" to {
                 Toast.makeText(this@WorkspaceActivity, "Generating self-verified AOB...", Toast.LENGTH_SHORT).show()
-                Thread {
+                startBinaryTask { binary ->
                     val (sig, count) = Arm64Patcher.generateUniqueByteSignature(binary, addr)
-                    runOnUiThread {
+                    postBinaryResult(binary) {
                         if (sig.isNotEmpty()) {
                             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("Unique AOB", sig))
@@ -2362,7 +2400,7 @@ class WorkspaceActivity : AppCompatActivity() {
                             Toast.makeText(this@WorkspaceActivity, "Could not generate byte signature", Toast.LENGTH_SHORT).show()
                         }
                     }
-                }.start()
+                }
             })
             add("Explain instruction (REF)" to { explainInstructionAt(addr) })
             add("Jump to Hex View" to {
@@ -2895,24 +2933,24 @@ class WorkspaceActivity : AppCompatActivity() {
             .setMessage("Extracting $entryName...")
             .setCancelable(false)
             .show()
-        Thread {
+        startBinaryTask { binary ->
             try {
                 val outFile = ProjectStore.makeCacheFile(this, "bundled_global_metadata.dat")
                 ApkHelper.extractSoFromApkPathToFile(apkPath, entryName, outFile)
                 ProjectStore.activeIl2Cpp = Il2CppParser.parseFile(outFile)
-                runOnUiThread {
+                postBinaryResult(binary) {
                     dlg.dismiss()
                     val data = ProjectStore.activeIl2Cpp
                     appendLog("Loaded bundled IL2CPP v${data?.version}: ${data?.classes?.size} classes, ${data?.methods?.size} methods")
                     if (activeTab == "IL2CPP") renderActiveTab()
                 }
             } catch (e: Throwable) {
-                runOnUiThread {
+                postBinaryResult(binary) {
                     dlg.dismiss()
                     Toast.makeText(this, "Bundled metadata error: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
-        }.start()
+        }
     }
 
     private fun linkIl2CppCodeGenModules(data: Il2CppData) {
@@ -2921,7 +2959,7 @@ class WorkspaceActivity : AppCompatActivity() {
             .setMessage("Scanning .data.rel.ro for CodeGenModule pointers...")
             .setCancelable(false)
             .show()
-        Thread {
+        startBinaryTask { binary ->
             try {
                 val (modulesFound, mapped) = Il2CppParser.linkCodeGenModules(binary, data)
                 var applied = 0
@@ -2932,7 +2970,7 @@ class WorkspaceActivity : AppCompatActivity() {
                     }
                 }
                 if (applied > 0) ProjectStore.saveAnnotationsForActive(this)
-                runOnUiThread {
+                postBinaryResult(binary) {
                     dlg.dismiss()
                     val msg = if (modulesFound > 0) {
                         "Linked $modulesFound CodeGenModule(s): applied $applied method symbol(s)."
@@ -2945,12 +2983,12 @@ class WorkspaceActivity : AppCompatActivity() {
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
             } catch (e: Throwable) {
-                runOnUiThread {
+                postBinaryResult(binary) {
                     dlg.dismiss()
                     Toast.makeText(this, "Link error: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
-        }.start()
+        }
     }
 
     private fun showAuditDialog() {
@@ -2959,7 +2997,7 @@ class WorkspaceActivity : AppCompatActivity() {
             .setMessage("Auditing 16 KB alignment, crypto primitives, JNI tables, and runtime signals...")
             .setCancelable(false)
             .show()
-        Thread {
+        startBinaryTask { binary ->
             val secHits = BinaryAnalytics.scanSecurityAndDebugSignals(binary)
             val cryptoHits = BinaryAnalytics.scanCryptoPrimitives(binary, maxHits = 40)
             val jniHits = BinaryAnalytics.findJniMethods(binary, ProjectStore.renames).take(40)
@@ -2981,11 +3019,11 @@ class WorkspaceActivity : AppCompatActivity() {
             for (v in rttiHits) {
                 rows.add("[RTTI] ${v.className} (${v.slotCount} virtual slots)\n  vtable @ 0x${v.vtableAddr.toString(16).uppercase()} -> fn0 0x${v.firstVirtualFn.toString(16).uppercase()}" to v.firstVirtualFn)
             }
-            runOnUiThread {
+            postBinaryResult(binary) {
                 dlg.dismiss()
                 if (rows.isEmpty()) {
                     Toast.makeText(this, "Audit finished with 0 findings.", Toast.LENGTH_SHORT).show()
-                    return@runOnUiThread
+                    return@postBinaryResult
                 }
                 AlertDialog.Builder(this)
                     .setTitle("Binary Audit (${rows.size} findings)")
@@ -2998,7 +3036,7 @@ class WorkspaceActivity : AppCompatActivity() {
                     .setNegativeButton("Close", null)
                     .show()
             }
-        }.start()
+        }
     }
 
     private fun showExportMenu(anchor: View) {

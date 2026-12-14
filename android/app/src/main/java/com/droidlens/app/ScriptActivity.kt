@@ -170,19 +170,31 @@ class ScriptActivity : AppCompatActivity() {
     private fun runScript() {
         val code = editor.text.toString()
         outputView.text = "Running script..."
-        Thread {
-            val result = ScriptEngine.run(
-                script = code,
-                bin = ProjectStore.activeBinary,
-                renames = ProjectStore.renames,
-                comments = ProjectStore.comments,
-                bookmarks = ProjectStore.bookmarks
-            )
-            ProjectStore.saveAnnotationsForActive(this)
-            runOnUiThread {
-                outputView.text = result
-            }
-        }.start()
+        val snapshot = ProjectStore.acquireActiveBinary()
+        try {
+            Thread {
+                val result = try {
+                    ScriptEngine.run(
+                        script = code,
+                        bin = snapshot?.first,
+                        renames = ProjectStore.renames,
+                        comments = ProjectStore.comments,
+                        bookmarks = ProjectStore.bookmarks
+                    )
+                } catch (failure: Exception) {
+                    "Script failed: ${failure.message}"
+                } finally {
+                    snapshot?.second?.close()
+                }
+                if (ProjectStore.activeBinary === snapshot?.first) ProjectStore.saveAnnotationsForActive(this)
+                runOnUiThread {
+                    if (!isDestroyed) outputView.text = result
+                }
+            }.start()
+        } catch (failure: Throwable) {
+            snapshot?.second?.close()
+            throw failure
+        }
     }
 
     private fun copyOutput() {

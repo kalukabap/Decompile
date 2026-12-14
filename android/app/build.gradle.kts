@@ -34,6 +34,15 @@ android {
     packaging {
         jniLibs { useLegacyPackaging = false }
     }
+
+    testOptions {
+        unitTests.all {
+            if (System.getenv("DROIDLENS_TEST_NATIVE") == "1") {
+                it.systemProperty("java.library.path", rootProject.file("../rust-core/target/release").absolutePath)
+                it.systemProperty("droidlens.requireNative", "true")
+            }
+        }
+    }
 }
 
 dependencies {

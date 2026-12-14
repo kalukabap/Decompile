@@ -2,12 +2,18 @@ package com.droidlens.app;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.io.IOException;
 
 /** Host JNI ABI regression check, using the exact Kotlin class and method names. */
 public final class NativeCore {
     private native int scanChunk(ByteBuffer input, int length, int[] values, int[] masks, int[] output);
+    private native long openMmap(String path, long offset, long length);
+    private native ByteBuffer mappedBuffer(long handle);
+    private native boolean closeMmap(long handle);
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         System.loadLibrary("droidlens_core");
         NativeCore core = new NativeCore();
         ByteBuffer input = ByteBuffer.allocateDirect(65538);
@@ -24,6 +30,41 @@ public final class NativeCore {
         require(core.scanChunk(input, 8, new int[]{0}, new int[]{}, output) == -1, "Mask length guard");
         require(core.scanChunk(input, 8, new int[]{0}, new int[]{255}, new int[0]) == 0, "Empty output");
         System.out.println("7 JNI smoke checks passed");
+        Path file = Files.createTempFile("droidlens-jni-mmap-", ".bin");
+        try {
+            byte[] source = new byte[20000];
+            for (int i = 0; i < source.length; i++) source[i] = (byte) (i % 251);
+            Files.write(file, source);
+            long handle = core.openMmap(file.toString(), 17, 17001);
+            try {
+                ByteBuffer mapped = core.mappedBuffer(handle).asReadOnlyBuffer();
+                require(mapped.isDirect() && mapped.capacity() == 17001, "Direct slice capacity");
+                require(mapped.get(0) == source[17] && mapped.get(17000) == source[17017], "Unaligned slice edges");
+                count = core.scanChunk(mapped, mapped.capacity(), new int[]{17, 18}, new int[]{255, 255}, output);
+                require(count == 8 && output[0] == 0 && output[1] == 251, "Scan read-only mmap directly");
+            } finally {
+                require(core.closeMmap(handle), "First close releases handle");
+            }
+            require(!core.closeMmap(handle), "Repeated close is harmless");
+            try {
+                core.mappedBuffer(handle);
+                throw new AssertionError("Stale handle accepted");
+            } catch (IllegalStateException expected) { /* handle is gone */ }
+            for (long[] slice : new long[][]{{-1, 1}, {0, 0}, {19999, 2}, {Long.MAX_VALUE, 2}, {0, Long.MAX_VALUE}}) {
+                try {
+                    core.openMmap(file.toString(), slice[0], slice[1]);
+                    throw new AssertionError("Invalid slice accepted");
+                } catch (IOException expected) { /* no mapping created */ }
+            }
+            for (int i = 0; i < 100; i++) {
+                handle = core.openMmap(file.toString(), 1, 4097);
+                require(core.closeMmap(handle), "Repeated open/close");
+            }
+            require(!Files.readString(Path.of("/proc/self/maps")).contains(file.toString()), "No mmap remains after close");
+            System.out.println("JNI mmap slice, direct scan, bounds, stale-handle and release checks passed");
+        } finally {
+            Files.deleteIfExists(file);
+        }
     }
 
     private static void require(boolean condition, String message) {

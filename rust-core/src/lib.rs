@@ -1,6 +1,55 @@
-use jni::objects::{JByteBuffer, JIntArray, JObject};
-use jni::sys::jint;
+mod mapping;
+
+use jni::objects::{JByteBuffer, JIntArray, JObject, JString};
+use jni::sys::{jboolean, jint, jlong, jobject};
 use jni::JNIEnv;
+
+#[no_mangle]
+pub extern "system" fn Java_com_droidlens_app_NativeCore_openMmap(
+    mut env: JNIEnv, _this: JObject, path: JString, offset: jlong, length: jlong,
+) -> jlong {
+    let result = (|| -> Result<i64, String> {
+        if offset < 0 || length <= 0 || length > i32::MAX as i64 {
+            return Err("Invalid mmap offset or length".into());
+        }
+        let path: String = env.get_string(&path).map_err(|e| e.to_string())?.into();
+        mapping::open(std::path::Path::new(&path), offset as u64, length as usize)
+            .map_err(|e| e.to_string())
+    })();
+    match result {
+        Ok(handle) => handle,
+        Err(message) => {
+            if !env.exception_check().unwrap_or(true) {
+                let _ = env.throw_new("java/io/IOException", message);
+            }
+            0
+        }
+    }
+}
+
+/// Internal ownership contract: JVM readers keep the handle alive and exclude close
+/// with BinaryBuffer's read/write lock. Returned buffers must never escape that owner.
+#[no_mangle]
+pub extern "system" fn Java_com_droidlens_app_NativeCore_mappedBuffer(
+    mut env: JNIEnv, _this: JObject, handle: jlong,
+) -> jobject {
+    let Some(mapped) = mapping::acquire(handle) else {
+        let _ = env.throw_new("java/lang/IllegalStateException", "Closed or invalid mapping handle");
+        return std::ptr::null_mut();
+    };
+    // The registry retains the Arc until the JVM owner's exclusive close.
+    match unsafe { env.new_direct_byte_buffer(mapped.as_ptr() as *mut u8, mapped.len()) } {
+        Ok(buffer) => buffer.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_droidlens_app_NativeCore_closeMmap(
+    _env: JNIEnv, _this: JObject, handle: jlong,
+) -> jboolean {
+    mapping::close(handle) as jboolean
+}
 
 fn matches(data: &[u8], values: &[u8], masks: &[u8], pos: usize) -> bool {
     values.iter().zip(masks).enumerate().all(|(j, (&v, &m))| data[pos + j] & m == v)

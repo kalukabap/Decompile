@@ -130,9 +130,9 @@ object BinaryAnalytics {
         forceText: Boolean = false,
         ignoreCase: Boolean = false,
         cancelCheck: () -> Boolean = { false }
-    ): List<Int> {
+    ): List<Int> = buffer.withReadLease {
         val trimmed = query.trim()
-        if (trimmed.isEmpty() || buffer.size <= 0 || maxHits <= 0) return emptyList()
+        if (trimmed.isEmpty() || buffer.size <= 0 || maxHits <= 0) return@withReadLease emptyList()
 
         val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
         val isAob = !forceText && (
@@ -144,7 +144,7 @@ object BinaryAnalytics {
 
         if (isAob) {
             val m = tokens.size
-            if (m == 0 || m > buffer.size) return emptyList()
+            if (m == 0 || m > buffer.size) return@withReadLease emptyList()
             val patVals = IntArray(m)
             val patMasks = IntArray(m)
             for (idx in 0 until m) {
@@ -181,22 +181,37 @@ object BinaryAnalytics {
             val overlap = m - 1
             val buf = ByteArray(chunkSize + overlap)
             // Reuse one direct transfer buffer; readChunk includes the live patch overlay.
-            val nativeInput = if (NativeCore.available) java.nio.ByteBuffer.allocateDirect(buf.size) else null
-            val nativeHits = if (nativeInput != null) IntArray(minOf(maxHits, chunkSize)) else null
+            var nativeInput: java.nio.ByteBuffer? = null
+            val nativeHits = if (NativeCore.available) IntArray(minOf(maxHits, chunkSize)) else null
             var filePos = 0
             while (filePos < buffer.size) {
                 if (cancelCheck()) break
                 val toRead = minOf(buf.size, buffer.size - filePos)
+                if (toRead < m) break
+                val mappedCount = nativeHits?.let {
+                    buffer.scanMappedChunk(filePos, toRead, patVals, patMasks, it)
+                }
+                if (mappedCount != null && nativeHits != null) {
+                    check(mappedCount >= 0 && mappedCount <= nativeHits.size) { "Native mapped AOB scan failed" }
+                    for (hit in 0 until mappedCount) {
+                        hits.add(filePos + nativeHits[hit])
+                        if (hits.size >= maxHits) return@withReadLease hits
+                    }
+                    if (filePos + toRead >= buffer.size) break
+                    filePos += chunkSize
+                    continue
+                }
                 val readLen = buffer.readChunk(filePos, buf, toRead)
                 if (readLen < m) break
-                if (nativeInput != null && nativeHits != null) {
-                    nativeInput.clear()
-                    nativeInput.put(buf, 0, readLen)
-                    val count = NativeCore.scanChunk(nativeInput, readLen, patVals, patMasks, nativeHits)
+                if (nativeHits != null) {
+                    val input = nativeInput ?: java.nio.ByteBuffer.allocateDirect(buf.size).also { nativeInput = it }
+                    input.clear()
+                    input.put(buf, 0, readLen)
+                    val count = NativeCore.scanChunk(input, readLen, patVals, patMasks, nativeHits)
                     check(count >= 0 && count <= nativeHits.size) { "Native AOB scan failed" }
                     for (hit in 0 until count) {
                         hits.add(filePos + nativeHits[hit])
-                        if (hits.size >= maxHits) return hits
+                        if (hits.size >= maxHits) return@withReadLease hits
                     }
                     if (filePos + readLen >= buffer.size) break
                     filePos += chunkSize
@@ -219,20 +234,20 @@ object BinaryAnalytics {
                     }
                     if (ok) {
                         hits.add(filePos + i)
-                        if (hits.size >= maxHits) return hits
+                        if (hits.size >= maxHits) return@withReadLease hits
                     }
                     i++
                 }
                 if (filePos + readLen >= buffer.size) break
                 filePos += chunkSize
             }
-            return hits
+            return@withReadLease hits
         }
 
         // Plain UTF-8 text search (case-sensitive or case-insensitive)
         val rawPat = (if (ignoreCase) trimmed.lowercase() else trimmed).toByteArray(Charsets.UTF_8)
         val m = rawPat.size
-        if (m == 0 || m > buffer.size) return emptyList()
+        if (m == 0 || m > buffer.size) return@withReadLease emptyList()
         val firstLower = rawPat[0].toInt() and 0xFF
         val firstUpper = if (ignoreCase && firstLower in 'a'.code..'z'.code) firstLower - 32 else firstLower
 
@@ -264,14 +279,14 @@ object BinaryAnalytics {
                 }
                 if (ok) {
                     hits.add(filePos + i)
-                    if (hits.size >= maxHits) return hits
+                    if (hits.size >= maxHits) return@withReadLease hits
                 }
                 i++
             }
             if (filePos + readLen >= buffer.size) break
             filePos += chunkSize
         }
-        return hits
+        return@withReadLease hits
     }
 
     private fun isHexOrWildcardToken(tok: String): Boolean {

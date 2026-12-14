@@ -19,7 +19,7 @@ object ProjectStore {
 
     private const val PREFS_NAME = "droidlens_ui_prefs"
 
-    var activeBinary: LoadedBinary? = null
+    @Volatile var activeBinary: LoadedBinary? = null
         private set
     var activeIl2Cpp: Il2CppData? = null
     var bundledMetadataApkHint: Pair<String, String>? = null
@@ -102,6 +102,13 @@ object ProjectStore {
     var compactMode: Boolean = false
     var demangleSymbols: Boolean = true
 
+    @Synchronized
+    fun acquireActiveBinary(): Pair<LoadedBinary, BinaryBuffer.ReadLease>? {
+        val bin = activeBinary ?: return null
+        return bin to bin.buffer.retain()
+    }
+
+    @Synchronized
     fun setActiveBinary(bin: LoadedBinary) {
         val old = activeBinary
         if (old != null && old !== bin) {

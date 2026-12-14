@@ -20,4 +20,8 @@ internal object NativeCore {
         masks: IntArray,
         output: IntArray
     ): Int
+
+    external fun openMmap(path: String, offset: Long, length: Long): Long
+    external fun mappedBuffer(handle: Long): ByteBuffer
+    external fun closeMmap(handle: Long): Boolean
 }

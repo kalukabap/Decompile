@@ -397,7 +397,7 @@ object ExportManager {
         renames: Map<Long, String>,
         comments: Map<Long, String>,
         onProgress: ((doneInsns: Long, totalInsns: Long, bytesWritten: Long) -> Boolean)? = null
-    ): ExportResult {
+    ): ExportResult = bin.buffer.withReadLease {
         val w = FastAsciiWriter(os, 262_144)
         val totalInsns = bin.totalInsnCount.toLong().coerceAtLeast(1L)
         var lineCount = 0L
@@ -419,7 +419,7 @@ object ExportManager {
 
         if (onProgress != null && !onProgress(0L, totalInsns, w.totalBytesWritten)) {
             w.flush()
-            return ExportResult(0L, w.totalBytesWritten, cancelled = true)
+            return@withReadLease ExportResult(0L, w.totalBytesWritten, cancelled = true)
         }
 
         val sortedFuncs = bin.functions
@@ -435,17 +435,17 @@ object ExportManager {
         val labelCache = HashMap<Long, String>(minOf(funcCount, 131_072))
         fun resolveTargetName(t: Long): String? {
             if (hasRenames) {
-                renames[t]?.let { return it }
+                renames[t]?.let { return@withReadLease it }
             }
-            labelCache[t]?.let { return it }
-            val fn = funcByAddr[t] ?: return null
+            labelCache[t]?.let { return@withReadLease it }
+            val fn = funcByAddr[t] ?: return@withReadLease null
             val name = if (demangle && fn.rawName.startsWith("_")) {
                 CppDemangler.demangleShort(fn.rawName, 56)
             } else {
                 fn.rawName
             }
             if (labelCache.size < 262_144) labelCache[t] = name
-            return name
+            return@withReadLease name
         }
 
         val adrpPage = LongArray(32)
@@ -627,14 +627,14 @@ object ExportManager {
                 // Report progress once per 65,536-instruction chunk (~3-4 MB written) & check Cancel
                 if (onProgress != null && !onProgress(lineCount, totalInsns, w.totalBytesWritten)) {
                     w.flush()
-                    return ExportResult(lineCount, w.totalBytesWritten, cancelled = true)
+                    return@withReadLease ExportResult(lineCount, w.totalBytesWritten, cancelled = true)
                 }
             }
         }
 
         w.flush()
         onProgress?.invoke(lineCount, totalInsns, w.totalBytesWritten)
-        return ExportResult(lineCount, w.totalBytesWritten, cancelled = false)
+        return@withReadLease ExportResult(lineCount, w.totalBytesWritten, cancelled = false)
     }
 
     /**
@@ -1518,9 +1518,9 @@ object ExportManager {
         bin: LoadedBinary,
         func: ElfFunction,
         renames: Map<Long, String>
-    ): String {
+    ): String = bin.buffer.withReadLease {
         val name = renames[func.addr] ?: func.rawName
-        return PseudocodeGenerator.generate(bin, func, name)
+        return@withReadLease PseudocodeGenerator.generate(bin, func, name)
     }
 
     /**
@@ -1531,7 +1531,7 @@ object ExportManager {
         bin: LoadedBinary,
         renames: Map<Long, String>,
         onProgress: ((doneFuncs: Long, totalFuncs: Long, bytesWritten: Long) -> Boolean)? = null
-    ): ExportResult {
+    ): ExportResult = bin.buffer.withReadLease {
         val w = FastAsciiWriter(os, 262_144)
         w.writeAscii("/* Decompiled C pseudocode for ")
         w.writeUtf8(bin.fileName)
@@ -1541,7 +1541,7 @@ object ExportManager {
         var done = 0L
         if (onProgress != null && !onProgress(0L, nonPltTotal, w.totalBytesWritten)) {
             w.flush()
-            return ExportResult(0L, w.totalBytesWritten, cancelled = true)
+            return@withReadLease ExportResult(0L, w.totalBytesWritten, cancelled = true)
         }
 
         for (f in bin.functions) {
@@ -1553,13 +1553,13 @@ object ExportManager {
             if ((done and 63L) == 0L && onProgress != null) {
                 if (!onProgress(done, nonPltTotal, w.totalBytesWritten)) {
                     w.flush()
-                    return ExportResult(done, w.totalBytesWritten, cancelled = true)
+                    return@withReadLease ExportResult(done, w.totalBytesWritten, cancelled = true)
                 }
             }
         }
         w.flush()
         onProgress?.invoke(done, nonPltTotal, w.totalBytesWritten)
-        return ExportResult(done, w.totalBytesWritten, cancelled = false)
+        return@withReadLease ExportResult(done, w.totalBytesWritten, cancelled = false)
     }
 
     fun writeAllC(
